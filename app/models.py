@@ -29,6 +29,10 @@ class Job(Base):
     url: Mapped[str] = mapped_column(Text)
     ats: Mapped[str | None] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(String(50), index=True)
+    source_id: Mapped[str | None] = mapped_column(String(255), index=True)
+    listing_url: Mapped[str | None] = mapped_column(Text)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     applications: Mapped[list["Application"]] = relationship(back_populates="job")
 

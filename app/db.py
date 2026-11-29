@@ -19,4 +19,25 @@ def init_db() -> None:
         with engine.connect() as conn:
             conn.exec_driver_sql("PRAGMA journal_mode=WAL")
             conn.exec_driver_sql("PRAGMA busy_timeout=5000")
+            _add_missing_columns(conn)
             conn.commit()
+
+
+# Columns added after the initial schema. create_all() won't add columns to an
+# existing table, so add them in place (SQLite only; nullable columns only).
+_ADDED_COLUMNS = {
+    "jobs": {
+        "source": "VARCHAR(50)",
+        "source_id": "VARCHAR(255)",
+        "listing_url": "TEXT",
+        "posted_at": "DATETIME",
+    },
+}
+
+
+def _add_missing_columns(conn) -> None:
+    for table, columns in _ADDED_COLUMNS.items():
+        existing = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+        for name, ddl in columns.items():
+            if name not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")

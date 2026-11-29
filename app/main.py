@@ -1,14 +1,19 @@
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Depends, HTTPException
+from dataclasses import asdict
+from fastapi import FastAPI, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from .db import SessionLocal, init_db
 from .models import Job, Application, ApplicationStatus, ApplicationEvent
 from .schemas import JobCreate, JobResponse, ApplicationResponse
 from .services.worker import ApplicationWorker
+from .config import settings
+from .discovery import DiscoveryService
+from .discovery.service import SOURCE_REGISTRY, load_config
 
 worker = ApplicationWorker()
+discovery = DiscoveryService()
 
 def db_session():
     db = SessionLocal()
@@ -21,13 +26,20 @@ def db_session():
 async def lifespan(app: FastAPI):
     init_db()
     task = asyncio.create_task(worker.start())
+    discovery_task = (
+        asyncio.create_task(discovery.loop()) if settings.discovery_enabled else None
+    )
     yield
     await worker.stop()
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
+    discovery.stop()
+    for t in (task, discovery_task):
+        if t is None:
+            continue
+        t.cancel()
+        try:
+            await t
+        except asyncio.CancelledError:
+            pass
 
 app = FastAPI(title="Pi Job Application Agent", version="0.1.0", lifespan=lifespan)
 
@@ -85,6 +97,46 @@ def application_events(application_id: int, db: Session = Depends(db_session)):
          "message": e.message, "created_at": e.created_at}
         for e in events
     ]
+
+@app.get("/jobs", response_model=list[JobResponse])
+def list_jobs(
+    source: str | None = None,
+    limit: int = Query(100, le=1000),
+    db: Session = Depends(db_session),
+):
+    stmt = select(Job).order_by(Job.id.desc()).limit(limit)
+    if source:
+        stmt = stmt.where(Job.source == source)
+    return list(db.scalars(stmt))
+
+@app.get("/discovery/sources")
+def discovery_sources():
+    config = load_config()
+    configured = (config.get("sources") or {})
+    gated = {"linkedin": settings.linkedin_enabled, "indeed": settings.indeed_enabled}
+    return {
+        "loop_running": discovery.running,
+        "interval_minutes": settings.discovery_interval_minutes,
+        "sources": {
+            name: {
+                "configured_entries": len(configured.get(name) or []),
+                "enabled": gated.get(name, True),
+            }
+            for name in SOURCE_REGISTRY
+        },
+        "last_run": [asdict(r) for r in discovery.last_reports],
+    }
+
+@app.post("/discovery/run")
+async def run_discovery(source: list[str] | None = Query(None)):
+    unknown = set(source or []) - SOURCE_REGISTRY.keys()
+    if unknown:
+        raise HTTPException(400, f"Unknown sources: {sorted(unknown)}")
+    try:
+        reports = await discovery.run_once(set(source) if source else None)
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
+    return [asdict(r) for r in reports]
 
 @app.post("/worker/stop")
 async def stop_worker():

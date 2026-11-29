@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel, HttpUrl
 
 class JobCreate(BaseModel):
@@ -11,6 +12,10 @@ class JobCreate(BaseModel):
 
 class JobResponse(JobCreate):
     id: int
+    url: str
+    source: str | None = None
+    listing_url: str | None = None
+    posted_at: datetime | None = None
     model_config = {"from_attributes": True}
 
 class ApplicationResponse(BaseModel):

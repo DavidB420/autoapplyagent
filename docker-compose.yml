@@ -8,5 +8,13 @@ services:
     volumes:
       - ./data:/app/data
       - ./browser-profile:/app/browser-profile
+      # Discovery config. Must exist on the host first (cp discovery.example.json discovery.json),
+      # otherwise Docker would create an empty directory in its place.
+      - type: bind
+        source: ./discovery.json
+        target: /app/discovery.json
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
     init: true

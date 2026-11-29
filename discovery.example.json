@@ -1,0 +1,40 @@
+{
+  "filters": {
+    "title_include": ["engineer", "developer", "software", "machine learning", "data"],
+    "title_exclude": ["principal", "staff", "director", "manager", "intern"],
+    "locations": ["remote", "united states", "US,", "USA", "new york", "san francisco"],
+    "include_easy_apply": false
+  },
+  "sources": {
+    "greenhouse": [
+      {"token": "stripe", "company": "Stripe"},
+      {"token": "anthropic", "company": "Anthropic"}
+    ],
+    "lever": [
+      {"slug": "palantir", "company": "Palantir"}
+    ],
+    "ashby": [
+      {"org": "openai", "company": "OpenAI"}
+    ],
+    "smartrecruiters": [
+      {"id": "BoschGroup", "company": "Bosch", "search": "software engineer"}
+    ],
+    "workday": [
+      {
+        "host": "nvidia.wd5.myworkdayjobs.com",
+        "tenant": "nvidia",
+        "site": "NVIDIAExternalCareerSite",
+        "company": "NVIDIA",
+        "searches": ["software engineer"]
+      }
+    ],
+    "linkedin": [
+      {"keywords": "software engineer", "location": "United States",
+       "posted_within_hours": 24, "remote": true, "max_results": 50}
+    ],
+    "indeed": [
+      {"query": "software engineer", "location": "Remote",
+       "domain": "www.indeed.com", "posted_within_days": 1, "max_results": 30}
+    ]
+  }
+}
