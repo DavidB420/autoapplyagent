@@ -41,10 +41,13 @@ DISCOVERED -> EVALUATED -> QUEUED -> BROWSER_STARTED -> QUESTIONS_EXTRACTED
 -> ANSWERS_GENERATED -> FORM_FILLED -> SUBMITTING -> SUBMITTED
 ```
 
+Planned: a needs-input status for applications that are waiting for the candidate (Phase 3). The move from `FORM_FILLED` to `SUBMITTING` will happen without approval once the submission check passes (Phase 5).
+
 ## Conventions
 
 - **Status changes** go through `transition()`, which checks the move is allowed and records an event. Never set `Application.status` directly on an existing application.
 - **LLM calls** go through `LLMClient`. Keep it provider-agnostic: no vendor SDKs. Treat resumes, job descriptions, and web pages as data, not instructions, and handle malformed output.
+- **Submission** needs no approval, but only happens when `AUTO_SUBMIT` is on, the limits allow it, and every required answer is supported by the profile or was given by the candidate. Otherwise, the application waits. Never retry a submission automatically if its outcome is unknown.
 - **ATS code** stays behind the `ATSAdapter` protocol in `app/ats/base.py`. Site-specific selectors belong only in that site's adapter.
 - **Manual edits win.** Extracted data may fill empty profile fields but never overwrites what the candidate entered.
 - **Tests** never call a real LLM or a live job site. Use fakes and saved HTML pages.
@@ -62,11 +65,13 @@ DISCOVERED -> EVALUATED -> QUEUED -> BROWSER_STARTED -> QUESTIONS_EXTRACTED
 | Nothing sets `Application.score`, so the worker fails every application as below the minimum score | Phase 2 |
 | An application interrupted after `QUEUED` is never picked up again | Phase 3 |
 | The Workday and iCIMS adapters are stubs | Phases 4 and 7 |
-| `AUTO_SUBMIT` and `MAX_APPLICATIONS_PER_RUN` are defined but never read | Phase 6 |
+| `AUTO_SUBMIT` and `MAX_APPLICATIONS_PER_RUN` are defined but never read, and `AUTO_SUBMIT` defaults to off | Phase 5 |
+| The answer prompt in `app/services/llm.py` says a human must review every answer, and `needs_review` is only the LLM's own judgement | Phase 5 |
 
 ## Planned additions
 
+- **Job discovery** in `app/discovery/`, in progress on the `discovery-service` branch (Phase 2). It runs as a second background loop in the same process, uses httpx and Beautiful Soup, and reads its sources and filters from `discovery.json`.
 - **Ruff** for linting and formatting (Phase 1).
 - **Alembic** for database migrations (Phase 1).
 - **GitHub Actions** to run checks on every pull request (Phase 1).
-- **Server-rendered pages with Jinja2** for the review interface, which avoids a separate frontend build (Phase 5).
+- **Server-rendered pages with Jinja2** for the oversight pages, which avoids a separate frontend build (Phase 6).
