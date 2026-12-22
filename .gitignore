@@ -1,0 +1,11 @@
+# Personal data: uploaded documents, application screenshots/HTML, the SQLite DB
+data/*
+!data/.gitkeep
+# Logged-in ATS sessions
+browser-profile/*
+!browser-profile/.gitkeep
+.env
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/

@@ -1,0 +1,107 @@
+<!doctype html><html><head><script src="/fx/wd.js"></script></head><body>
+<ol data-automation-id="progressBar">
+  <li><label>My Information</label></li>
+  <li data-automation-id="progressBarActiveStep"><label>current step 2 of 4</label><label>My Experience</label></li>
+  <li><label>Voluntary Disclosures</label></li><li><label>Review</label></li>
+</ol>
+<div data-automation-id="applyFlowPage">
+  <h2>My Experience</h2>
+  <div data-automation-id="workExperienceSection">
+    <h3>Work Experience</h3>
+    <!-- entry 1 was created by resume autofill, with a wrongly parsed title -->
+    <div data-automation-id="workExperience-1">
+      <h4>Work Experience 1</h4>
+      <div data-automation-id="formField-jobTitle">
+        <label for="jt-1">Job Title<abbr title="required">*</abbr></label>
+        <input id="jt-1" data-automation-id="jobTitle" type="text" value="Engineer (parsed wrong)">
+      </div>
+      <div data-automation-id="formField-companyName">
+        <label for="cn-1">Company<abbr title="required">*</abbr></label>
+        <input id="cn-1" data-automation-id="companyName" type="text">
+      </div>
+      <div data-automation-id="formField-currentlyWorkHere">
+        <label for="cw-1">I currently work here</label>
+        <input id="cw-1" data-automation-id="currentlyWorkHere" type="checkbox">
+      </div>
+      <div data-automation-id="formField-startDate">
+        <label>From<abbr title="required">*</abbr></label>
+        <input data-automation-id="dateSectionMonth-input" type="text" aria-label="Month" size="2">
+        <input data-automation-id="dateSectionYear-input" type="text" aria-label="Year" size="4">
+      </div>
+      <div data-automation-id="formField-endDate">
+        <label>To<abbr title="required">*</abbr></label>
+        <input data-automation-id="dateSectionMonth-input" type="text" aria-label="Month" size="2">
+        <input data-automation-id="dateSectionYear-input" type="text" aria-label="Year" size="4">
+      </div>
+    </div>
+    <button data-automation-id="Add Another" aria-label="Add Another Work Experience">Add Another</button>
+  </div>
+  <div data-automation-id="educationSection">
+    <h3>Education</h3>
+    <button data-automation-id="Add" aria-label="Add Education">Add</button>
+  </div>
+  <div data-automation-id="formField-resume">
+    <label>Resume/CV<abbr title="required">*</abbr></label>
+    <input data-automation-id="file-upload-input-ref" type="file" style="display:none">
+    <button data-automation-id="select-files" onclick="document.querySelector('[type=file]').click()">Select files</button>
+  </div>
+  <fieldset data-automation-id="formField-authorized">
+    <legend>Are you legally authorized to work in the country where this job is located?<abbr title="required">*</abbr></legend>
+    <label><input type="radio" name="auth" value="Yes">Yes</label>
+    <label><input type="radio" name="auth" value="No">No</label>
+  </fieldset>
+  <div data-automation-id="formField-motivation">
+    <label for="why">Why do you want to work here?</label>
+    <textarea id="why" data-automation-id="motivation"></textarea>
+  </div>
+</div>
+<template id="tpl-workExperience">
+  <div data-automation-id="workExperience-__N__">
+    <h4>Work Experience __N__</h4>
+    <div data-automation-id="formField-jobTitle">
+      <label for="jt-__N__">Job Title<abbr title="required">*</abbr></label>
+      <input id="jt-__N__" data-automation-id="jobTitle" type="text">
+    </div>
+    <div data-automation-id="formField-companyName">
+      <label for="cn-__N__">Company<abbr title="required">*</abbr></label>
+      <input id="cn-__N__" data-automation-id="companyName" type="text">
+    </div>
+    <div data-automation-id="formField-currentlyWorkHere">
+      <label for="cw-__N__">I currently work here</label>
+      <input id="cw-__N__" data-automation-id="currentlyWorkHere" type="checkbox">
+    </div>
+    <div data-automation-id="formField-startDate">
+      <label>From<abbr title="required">*</abbr></label>
+      <input data-automation-id="dateSectionMonth-input" type="text" aria-label="Month" size="2">
+      <input data-automation-id="dateSectionYear-input" type="text" aria-label="Year" size="4">
+    </div>
+    <div data-automation-id="formField-endDate">
+      <label>To<abbr title="required">*</abbr></label>
+      <input data-automation-id="dateSectionMonth-input" type="text" aria-label="Month" size="2">
+      <input data-automation-id="dateSectionYear-input" type="text" aria-label="Year" size="4">
+    </div>
+  </div>
+</template>
+<template id="tpl-education">
+  <div data-automation-id="education-__N__">
+    <h4>Education __N__</h4>
+    <div data-automation-id="formField-school">
+      <label for="sc-__N__">School or University<abbr title="required">*</abbr></label>
+      <input id="sc-__N__" data-automation-id="school" type="text">
+    </div>
+    <div data-automation-id="formField-degree">
+      <label id="dg-label-__N__">Degree<abbr title="required">*</abbr></label>
+      <button aria-haspopup="listbox" aria-controls="dg-list-__N__" aria-labelledby="dg-label-__N__">Select One</button>
+      <ul role="listbox" id="dg-list-__N__" hidden>
+        <li role="option" data-automation-id="promptOption">Bachelor's Degree</li>
+        <li role="option" data-automation-id="promptOption">Master's Degree</li>
+      </ul>
+    </div>
+    <div data-automation-id="formField-fieldOfStudy">
+      <label for="fs-__N__">Field of Study</label>
+      <input id="fs-__N__" data-automation-id="fieldOfStudy" type="text">
+    </div>
+  </div>
+</template>
+<button data-automation-id="bottom-navigation-next-button" onclick="wdNext('step2', 'step3')">Save and Continue</button>
+</body></html>

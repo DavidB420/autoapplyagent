@@ -1,0 +1,24 @@
+<!doctype html><html><head><script src="/fx/wd.js"></script></head><body>
+<ol data-automation-id="progressBar">
+  <li><label>My Information</label></li><li><label>My Experience</label></li>
+  <li data-automation-id="progressBarActiveStep"><label>current step 3 of 4</label><label>Voluntary Disclosures</label></li>
+  <li><label>Review</label></li>
+</ol>
+<div data-automation-id="applyFlowPage">
+  <h2>Voluntary Disclosures</h2>
+  <div data-automation-id="formField-gender">
+    <label id="g-label">Gender<abbr title="required">*</abbr></label>
+    <button aria-haspopup="listbox" aria-controls="g-list" aria-labelledby="g-label">Select One</button>
+    <ul role="listbox" id="g-list" hidden>
+      <li role="option" data-automation-id="promptOption">Female</li>
+      <li role="option" data-automation-id="promptOption">Male</li>
+      <li role="option" data-automation-id="promptOption">I do not wish to answer</li>
+    </ul>
+  </div>
+  <div data-automation-id="formField-agreementCheckbox">
+    <label for="tc">I have read and consent to the terms and conditions<abbr title="required">*</abbr></label>
+    <input id="tc" data-automation-id="agreementCheckbox" type="checkbox">
+  </div>
+</div>
+<button data-automation-id="bottom-navigation-next-button" onclick="wdNext('step3', 'review')">Save and Continue</button>
+</body></html>
