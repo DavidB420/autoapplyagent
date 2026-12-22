@@ -1,0 +1,44 @@
+<!doctype html><html><head><script src="/fx/ic.js"></script></head><body>
+<h1 class="iCIMS_Header">Work History and Education</h1>
+<form onsubmit="return false">
+  <fieldset id="workexp">
+    <legend>Work Experience</legend>
+    <div class="entry">
+      <label for="we_employer_1">Employer *</label><input id="we_employer_1" name="we_employer_1" required>
+      <label for="we_title_1">Job Title *</label><input id="we_title_1" name="we_title_1" required>
+      <label for="we_start_1">Start Date *</label><input id="we_start_1" name="we_start_1" placeholder="MM/YYYY" required>
+      <label for="we_end_1">End Date</label><input id="we_end_1" name="we_end_1" placeholder="MM/YYYY">
+      <label><input type="checkbox" name="we_current_1"> I currently work here</label>
+    </div>
+    <button type="button" onclick="addEntry('workexp', 'tpl-we')">+ Add Another</button>
+  </fieldset>
+  <fieldset id="edu">
+    <legend>Education</legend>
+    <button type="button" onclick="addEntry('edu', 'tpl-edu')">Add Education</button>
+  </fieldset>
+  <button type="button" onclick="icNext('experience', 'questions')">Next</button>
+</form>
+<template id="tpl-we">
+  <div class="entry">
+    <label for="we_employer___N__">Employer *</label><input id="we_employer___N__" name="we_employer___N__" required>
+    <label for="we_title___N__">Job Title *</label><input id="we_title___N__" name="we_title___N__" required>
+    <label for="we_start___N__">Start Date *</label><input id="we_start___N__" name="we_start___N__" placeholder="MM/YYYY" required>
+    <label for="we_end___N__">End Date</label><input id="we_end___N__" name="we_end___N__" placeholder="MM/YYYY">
+    <label><input type="checkbox" name="we_current___N__"> I currently work here</label>
+  </div>
+</template>
+<template id="tpl-edu">
+  <div class="entry">
+    <label for="edu_school___N__">School *</label><input id="edu_school___N__" name="edu_school___N__" required>
+    <label for="edu_degree___N__">Degree *</label>
+    <select id="edu_degree___N__" name="edu_degree___N__" required>
+      <option value="">Select</option><option>Bachelor's Degree</option><option>Master's Degree</option>
+    </select>
+    <label for="edu_major___N__">Major</label><input id="edu_major___N__" name="edu_major___N__">
+    <label for="edu_year___N__">Graduation Year</label>
+    <select id="edu_year___N__" name="edu_year___N__">
+      <option value="">Select</option><option>2018</option><option>2019</option><option>2020</option><option>2021</option>
+    </select>
+  </div>
+</template>
+</body></html>

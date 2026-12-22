@@ -12,14 +12,20 @@ from ..db import SessionLocal
 from ..models import CandidateDocument, CandidateProfile
 from ..config import settings
 from ..services.llm import LLMClient
-from ..schemas import CandidateProfileUpdate
+from ..schemas import CandidateProfileUpdate, DocumentType
 from .resume_parser import extract_resume_text
-from .service import get_or_create_profile, profile_to_dict
+from .service import (
+    get_or_create_profile,
+    profile_to_dict,
+    read_profile_data,
+    save_profile_data,
+    set_document_default,
+)
 
 router = APIRouter(prefix="/candidate", tags=["candidate"])
 llm_client = LLMClient()
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-DOCUMENT_TYPES = {"cover_letter", "transcript", "certificate", "portfolio", "other"}
+DOCUMENT_TYPES = {"resume", "cover_letter", "transcript", "other"}
 
 
 def db_session():
@@ -35,25 +41,35 @@ def get_candidate(db: Session = Depends(db_session)):
     return profile_to_dict(get_or_create_profile(db))
 
 
+@router.get("/profile")
+def get_profile(db: Session = Depends(db_session)):
+    return profile_to_dict(get_or_create_profile(db))
+
+
 @router.put("/profile")
 def update_candidate(payload: CandidateProfileUpdate, db: Session = Depends(db_session)):
     profile = get_or_create_profile(db)
     values = payload.model_dump(exclude_unset=True)
     structured = values.pop("structured_profile", None)
-    for field, value in values.items():
+    flat_fields = {key: values.pop(key) for key in
+                   ("full_name", "email", "phone", "location") if key in values}
+    for field, value in flat_fields.items():
         setattr(profile, field, value)
-    if structured is not None:
-        try:
-            existing_structured = json.loads(profile.profile_json or "{}")
-        except json.JSONDecodeError:
-            existing_structured = {}
-        if not isinstance(existing_structured, dict):
-            existing_structured = {}
-        # Preserve the LLM extraction when manually editing other profile facts.
-        if "resume_extraction" in existing_structured:
-            structured = dict(structured)
-            structured.setdefault("resume_extraction", existing_structured["resume_extraction"])
-        profile.profile_json = json.dumps(structured, ensure_ascii=False)
+    if structured is not None or values:
+        merged = dict(structured) if structured is not None else read_profile_data(profile)
+        merged.update(values)
+        save_profile_data(db, profile, merged)
+    if flat_fields:
+        # Populate structured contact too, so old and new clients see the same facts.
+        merged = read_profile_data(profile)
+        contact = dict(merged.get("contact") or {})
+        if "full_name" in flat_fields:
+            contact["name"] = flat_fields["full_name"]
+        for key in ("email", "phone"):
+            if key in flat_fields:
+                contact[key] = flat_fields[key]
+        merged["contact"] = contact
+        save_profile_data(db, profile, merged)
     db.commit()
     db.refresh(profile)
     return profile_to_dict(profile)
@@ -126,12 +142,16 @@ async def upload_resume(file: UploadFile = File(...), db: Session = Depends(db_s
 @router.post("/documents")
 async def upload_document(
     file: UploadFile = File(...),
-    document_type: str = Form("other"),
+    document_type: DocumentType = Form("other"),
+    type: DocumentType | None = Form(None),
+    label: str | None = Form(None),
+    is_default: bool = Form(False),
     db: Session = Depends(db_session),
 ):
     """Store an original supporting document and extract text when its format is supported."""
-    if document_type not in DOCUMENT_TYPES:
-        raise HTTPException(status_code=400, detail=f"document_type must be one of: {', '.join(sorted(DOCUMENT_TYPES))}")
+    selected_type = type or document_type
+    if selected_type not in DOCUMENT_TYPES:
+        raise HTTPException(status_code=422, detail=f"type must be one of: {', '.join(sorted(DOCUMENT_TYPES))}")
 
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     await file.close()
@@ -157,9 +177,14 @@ async def upload_document(
 
     destination.write_bytes(content)
     record = CandidateDocument(
+        type=selected_type,
+        label=label.strip() if label else None,
+        path=stored_name,
+        text=extracted_text,
+        is_default=is_default,
         original_filename=original_name,
         stored_filename=stored_name,
-        document_type=document_type,
+        document_type=selected_type,
         content_type=file.content_type,
         size_bytes=len(content),
         sha256=hashlib.sha256(content).hexdigest(),
@@ -167,6 +192,9 @@ async def upload_document(
     )
     try:
         db.add(record)
+        db.flush()
+        if is_default:
+            set_document_default(db, record)
         db.commit()
         db.refresh(record)
     except Exception:
@@ -177,7 +205,12 @@ async def upload_document(
     return {
         "id": record.id,
         "filename": record.original_filename,
+        "type": record.type or record.document_type,
         "document_type": record.document_type,
+        "label": record.label,
+        "path": record.path or record.stored_filename,
+        "text": record.text,
+        "is_default": record.is_default,
         "size_bytes": record.size_bytes,
         "sha256": record.sha256,
         "text_extracted": extracted_text is not None,
@@ -189,7 +222,10 @@ async def upload_document(
 def list_documents(db: Session = Depends(db_session)):
     documents = db.scalars(select(CandidateDocument).order_by(CandidateDocument.id.desc()))
     return [
-        {"id": d.id, "filename": d.original_filename, "document_type": d.document_type,
+        {"id": d.id, "filename": d.original_filename,
+         "type": d.type or d.document_type, "document_type": d.document_type,
+         "label": d.label, "path": d.path or d.stored_filename,
+         "text": d.document_text(), "is_default": d.is_default,
          "content_type": d.content_type, "size_bytes": d.size_bytes,
          "text_extracted": d.extracted_text is not None, "created_at": d.created_at}
         for d in documents
@@ -201,7 +237,7 @@ def download_document(document_id: int, db: Session = Depends(db_session)):
     document = db.get(CandidateDocument, document_id)
     if document is None:
         raise HTTPException(status_code=404, detail="Document not found")
-    path = settings.data_dir / "documents" / document.stored_filename
+    path = settings.data_dir / "documents" / document.file_path()
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Stored document file is missing")
     return FileResponse(path, media_type=document.content_type or "application/octet-stream",

@@ -9,6 +9,8 @@ from .schemas import JobCreate, JobResponse, ApplicationResponse
 from .services.worker import ApplicationWorker
 from .candidate.routes import router as candidate_router
 from .answers.routes import router as answers_router
+from .api.applications import router as applications_router
+from .api.answer_bank import router as answer_bank_router
 
 worker = ApplicationWorker()
 
@@ -34,6 +36,8 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ApplyPilot", version="0.2.0", lifespan=lifespan)
 app.include_router(candidate_router)
 app.include_router(answers_router)
+app.include_router(applications_router)
+app.include_router(answer_bank_router)
 
 @app.get("/health")
 def health():

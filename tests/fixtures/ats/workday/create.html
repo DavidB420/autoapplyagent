@@ -1,0 +1,19 @@
+<!doctype html><html><body>
+<div data-automation-id="createAccountPage">
+  <h2>Create Account</h2>
+  <label>Email Address<input data-automation-id="email" type="text"></label>
+  <label>Password<input data-automation-id="password" type="password"></label>
+  <label>Verify New Password<input data-automation-id="verifyPassword" type="password"></label>
+  <label><input data-automation-id="createAccountCheckbox" type="checkbox"> I agree to the account terms</label>
+  <button data-automation-id="createAccountSubmitButton" onclick="create()">Create Account</button>
+</div>
+<script>
+function create() {
+  const v = (id) => document.querySelector(`[data-automation-id=${id}]`);
+  const ok = v('email').value && v('password').value.length >= 8 && v('password').value === v('verifyPassword').value
+    && v('createAccountCheckbox').checked;
+  localStorage.setItem('wd:account', JSON.stringify({ email: v('email').value }));
+  if (ok) location.href = '/fx/step1';
+}
+</script>
+</body></html>
