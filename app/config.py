@@ -27,6 +27,18 @@ class Settings(BaseSettings):
     linkedin_enabled: bool = False
     indeed_enabled: bool = False
     aggregator_max_results_per_search: int = 100
+    # Adzuna job search API (free key: https://developer.adzuna.com)
+    adzuna_app_id: str | None = None
+    adzuna_app_key: str | None = None
+    # Job-alert emails read over IMAP (Gmail: imap.gmail.com + an app password)
+    email_imap_host: str = "imap.gmail.com"
+    email_imap_port: int = 993
+    email_imap_user: str | None = None
+    email_imap_password: str | None = None
+    email_imap_folder: str = "INBOX"
+    email_alerts_lookback_days: int = 7
+    # GeoNames city data for the home-area location focus (downloaded on first use)
+    geonames_dir: str = "./data/geonames"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

@@ -31,6 +31,9 @@ _ADDED_COLUMNS = {
         "source_id": "VARCHAR(255)",
         "listing_url": "TEXT",
         "posted_at": "DATETIME",
+        "location_match": "VARCHAR(30)",
+        "location_rank": "INTEGER",
+        "distance_km": "FLOAT",
     },
 }
 

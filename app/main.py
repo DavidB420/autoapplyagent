@@ -2,10 +2,14 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from fastapi import FastAPI, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import or_, func, select
 from sqlalchemy.orm import Session
 from .db import SessionLocal, init_db
-from .models import Job, Application, ApplicationStatus, ApplicationEvent
+from pydantic import BaseModel, Field
+from .discovery.check import check_company
+from .ats.playwright_worker import BrowserWorker
+from .models import Job, Application, ApplicationStatus, ApplicationEvent, Company
+from .discovery import companies as company_registry
 from .schemas import JobCreate, JobResponse, ApplicationResponse
 from .services.worker import ApplicationWorker
 from .config import settings
@@ -101,10 +105,18 @@ def application_events(application_id: int, db: Session = Depends(db_session)):
 @app.get("/jobs", response_model=list[JobResponse])
 def list_jobs(
     source: str | None = None,
+    location_match: str | None = None,
+    sort: str = Query("local", pattern="^(local|newest)$"),
     limit: int = Query(100, le=1000),
     db: Session = Depends(db_session),
 ):
-    stmt = select(Job).order_by(Job.id.desc()).limit(limit)
+    order = [Job.id.desc()] if sort == "newest" else \
+        [func.coalesce(Job.location_rank, 5), Job.distance_km.is_(None), Job.distance_km, Job.id.desc()]
+    stmt = select(Job).order_by(*order).limit(limit)
+    if location_match:
+        stmt = stmt.where(Job.location_match == location_match)
+    else:  # outside your area: hidden unless asked for (?location_match=elsewhere)
+        stmt = stmt.where(or_(Job.location_match.is_(None), Job.location_match != "elsewhere"))
     if source:
         stmt = stmt.where(Job.source == source)
     return list(db.scalars(stmt))
@@ -113,14 +125,21 @@ def list_jobs(
 def discovery_sources():
     config = load_config()
     configured = (config.get("sources") or {})
-    gated = {"linkedin": settings.linkedin_enabled, "indeed": settings.indeed_enabled}
+    # Env-level switches. LinkedIn/Indeed: ToS gate. Adzuna/email: need credentials.
+    allowed = {
+        "linkedin": settings.linkedin_enabled,
+        "indeed": settings.indeed_enabled,
+        "adzuna": bool(settings.adzuna_app_id and settings.adzuna_app_key),
+        "email_alerts": bool(settings.email_imap_user and settings.email_imap_password),
+    }
     return {
         "loop_running": discovery.running,
         "interval_minutes": settings.discovery_interval_minutes,
+        "searches": config.get("searches") or [],
         "sources": {
             name: {
-                "configured_entries": len(configured.get(name) or []),
-                "enabled": gated.get(name, True),
+                "enabled_in_config": bool((configured.get(name) or {}).get("enabled")),
+                "allowed_by_env": allowed.get(name, True),
             }
             for name in SOURCE_REGISTRY
         },
@@ -137,6 +156,83 @@ async def run_discovery(source: list[str] | None = Query(None)):
     except RuntimeError as exc:
         raise HTTPException(409, str(exc))
     return [asdict(r) for r in reports]
+
+class CompanyAdd(BaseModel):
+    url: str
+    name: str | None = None
+
+class CompanyCheck(BaseModel):
+    url: str | None = None          # any job-board URL for the company
+    company_id: int | None = None   # or an id from GET /companies
+    mode: str = Field("auto", pattern="^(auto|api|browser)$")
+
+@app.get("/companies")
+def list_companies(
+    status: str | None = None,
+    ats: str | None = None,
+    limit: int = Query(200, le=5000),
+    db: Session = Depends(db_session),
+):
+    stmt = select(Company).order_by(Company.id.desc()).limit(limit)
+    if status:
+        stmt = stmt.where(Company.status == status)
+    if ats:
+        stmt = stmt.where(Company.ats == ats)
+    return [
+        {"id": c.id, "name": c.name, "ats": c.ats, "board": c.board, "status": c.status,
+         "found_via": c.found_via, "last_job_count": c.last_job_count,
+         "last_checked_at": c.last_checked_at, "next_check_at": c.next_check_at}
+        for c in db.scalars(stmt)
+    ]
+
+@app.get("/companies/stats")
+def companies_stats():
+    return company_registry.stats()
+
+@app.post("/companies")
+def add_company(payload: CompanyAdd):
+    """Add a company by any job-board URL, or by its website/careers page."""
+    ref = company_registry.board_from_url(payload.url, payload.name)
+    if ref:
+        added = company_registry.add_refs([ref], "manual")
+        return {"added": bool(added), "ats": ref.ats, "board": ref.board,
+                "note": None if ref.ats in company_registry.SUPPORTED_ATS
+                else f"{ref.ats} boards can't be polled yet; saved for later"}
+    added = company_registry.add_careers_pages([(payload.url, payload.name)], "manual")
+    return {"added": bool(added), "ats": None,
+            "note": "Not a known job board URL; queued to check this page for one on the next run"}
+
+@app.post("/companies/check")
+async def check_company_now(payload: CompanyCheck, db: Session = Depends(db_session)):
+    """Check one company's board right now (top targets). Uses the public API,
+    falling back to the careers page in the browser for Workday when the API
+    is rate limited. One check at a time; not for bulk use."""
+    company_id = payload.company_id
+    if company_id is None:
+        if not payload.url:
+            raise HTTPException(400, "Give a url or company_id")
+        ref = company_registry.board_from_url(payload.url)
+        if not ref:
+            raise HTTPException(400, "Not a recognized job-board URL (use POST /companies to "
+                                     "queue a careers page instead)")
+        company_registry.add_refs([ref], "manual")
+        company_id = db.scalar(select(Company.id).where(Company.ats == ref.ats,
+                                                         Company.board == ref.board))
+    try:
+        context = worker.browser.context if worker.browser else None
+        if context is not None or payload.mode == "api":
+            return await check_company(discovery, company_id, context, payload.mode)
+        # Application worker stopped: use a short-lived browser for this check.
+        temp = BrowserWorker()
+        await temp.start()
+        try:
+            return await check_company(discovery, company_id, temp.context, payload.mode)
+        finally:
+            await temp.stop()
+    except LookupError as exc:
+        raise HTTPException(404, str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(409, str(exc))
 
 @app.post("/worker/stop")
 async def stop_worker():

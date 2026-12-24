@@ -91,11 +91,13 @@ def parse_workday_url(url: str) -> WorkdayUrl | None:
         parts = parts[1:]
     if parts[:2] == ["wday", "cxs"]:
         parts = parts[3:]  # drop wday/cxs/{tenant}
-    if len(parts) < 2 or "job" not in parts:
+    # Job links use either .../job/<location>/<slug>_<req> or .../details/<slug>_<req>
+    marker = next((m for m in ("job", "details") if m in parts), None)
+    if len(parts) < 2 or not marker:
         return None
     site = parts[0]
-    job_idx = parts.index("job")
-    job_path = "/" + "/".join(parts[job_idx:])
+    job_idx = parts.index(marker)
+    job_path = "/" + "/".join(["job", *parts[job_idx + 1:]])
     last = parts[-1]
     req_id = last.rsplit("_", 1)[1] if "_" in last else None
     return WorkdayUrl(host, tenant, site, job_path, req_id)

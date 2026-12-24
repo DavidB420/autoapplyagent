@@ -1,4 +1,5 @@
 import asyncio
+from collections import defaultdict
 import logging
 import random
 import time
@@ -28,6 +29,8 @@ class DiscoveredJob:
     posted_at: datetime | None = None
     listing_url: str | None = None   # where it was found, if different from url
     easy_apply: bool = False         # LinkedIn Easy Apply / Indeed Apply (no external ATS)
+    location_match: str | None = None  # set by the home-area filter (geo.LocationMatch.bucket)
+    distance_km: float | None = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -43,6 +46,23 @@ class DiscoveredJob:
         if self.listing_url:
             self.listing_url = normalize_url(self.listing_url)
         return self
+
+
+@dataclass
+class SearchQuery:
+    """One keyword search, applied to every enabled job board."""
+    keywords: str
+    location: str = ""
+    remote: bool = False
+    posted_within_days: int | None = None
+    max_results: int = 100
+    radius_km: float | None = None   # filled from "home" when location is defaulted
+
+    def matches(self, text: str) -> bool:
+        """Local keyword match for boards without server-side search: every
+        word of `keywords` must appear somewhere in `text`."""
+        text = text.lower()
+        return all(word in text for word in self.keywords.lower().split())
 
 
 class JobSource(Protocol):
@@ -62,6 +82,43 @@ class SourceDisabled(Exception):
     pass
 
 
+# Official public APIs that are fine with faster polling, and hosts that need
+# slower pacing. Everything else uses DISCOVERY_MIN_DELAY_SECONDS.
+HOST_DELAYS = {
+    "boards-api.greenhouse.io": 0.3,
+    "boards-api.eu.greenhouse.io": 0.3,
+    "api.lever.co": 0.3,
+    "api.eu.lever.co": 0.3,
+    "api.ashbyhq.com": 0.3,
+    "api.smartrecruiters.com": 0.3,
+    "hn.algolia.com": 0.3,
+}
+# Host families paced as ONE host: Workday's Cloudflare rate-limits per client
+# IP across all tenants, so per-tenant spacing isn't enough.
+HOST_SUFFIX_DELAYS = {
+    ".myworkdayjobs.com": 6.0,
+    ".myworkdaysite.com": 6.0,
+}
+
+
+def pacing_key(host: str) -> str:
+    for suffix in HOST_SUFFIX_DELAYS:
+        if host.endswith(suffix):
+            return suffix
+    return host
+
+
+def host_delay(host: str, default: float) -> float:
+    if default == 0:  # tests
+        return 0
+    if host in HOST_DELAYS:
+        return HOST_DELAYS[host]
+    for suffix, delay in HOST_SUFFIX_DELAYS.items():
+        if host.endswith(suffix):
+            return max(delay, default)
+    return default
+
+
 class PoliteClient:
     """httpx wrapper with a per-host minimum delay, jitter, and retry/backoff.
 
@@ -73,10 +130,10 @@ class PoliteClient:
                  transport: httpx.AsyncBaseTransport | None = None):
         self.min_delay = settings.discovery_min_delay_seconds if min_delay is None else min_delay
         self._last: dict[str, float] = {}
-        self._lock = asyncio.Lock()
+        # One lock per host: waiting on a slow host must not block the others.
+        self._locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._client = httpx.AsyncClient(
-            # Generous read timeout: some boards (e.g. Greenhouse with
-            # content=true) return multi-MB responses.
+            # Generous read timeout: some feeds return multi-MB responses.
             timeout=httpx.Timeout(connect=15, read=90, write=30, pool=30),
             follow_redirects=True,
             headers={
@@ -88,12 +145,14 @@ class PoliteClient:
         )
 
     async def _wait_turn(self, host: str):
-        async with self._lock:
-            elapsed = time.monotonic() - self._last.get(host, 0)
-            delay = self.min_delay + random.uniform(0, self.min_delay * 0.5)
+        key = pacing_key(host)
+        async with self._locks[key]:
+            elapsed = time.monotonic() - self._last.get(key, 0)
+            base = host_delay(host, self.min_delay)
+            delay = base + random.uniform(0, base * 0.5)
             if elapsed < delay:
                 await asyncio.sleep(delay - elapsed)
-            self._last[host] = time.monotonic()
+            self._last[key] = time.monotonic()
 
     async def request(self, method: str, url: str, retries: int = 3, **kwargs) -> httpx.Response:
         host = urlparse(url).netloc
@@ -108,6 +167,9 @@ class PoliteClient:
                 log.warning("%s %s -> %s, retrying in %ds", method, url, type(exc).__name__, backoff)
                 await asyncio.sleep(backoff)
                 continue
+            if resp.headers.get("cf-mitigated") == "challenge":
+                # A bot challenge, not a rate limit: retrying only prolongs the block.
+                return resp
             if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
                 retry_after = resp.headers.get("Retry-After", "")
                 backoff = float(retry_after) if retry_after.isdigit() else 2 ** (attempt + 2)
@@ -133,6 +195,13 @@ def html_to_text(html: str | None) -> str | None:
     text = BeautifulSoup(html, "html.parser").get_text("\n")
     lines = [line.strip() for line in text.splitlines()]
     return "\n".join(line for line in lines if line) or None
+
+
+def inline_text(html: str | None) -> str | None:
+    """Like html_to_text but for short fields (titles, snippets): one line."""
+    if not html:
+        return None
+    return " ".join(BeautifulSoup(html, "html.parser").get_text(" ").split()) or None
 
 
 def parse_iso(value: str | None) -> datetime | None:

@@ -5,6 +5,10 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    # Lets the container reach services on the host (e.g. a local Ollama at
+    # http://host.docker.internal:11434) on Linux Docker too.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/app/data
       - ./browser-profile:/app/browser-profile

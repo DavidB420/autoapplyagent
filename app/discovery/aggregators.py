@@ -1,4 +1,5 @@
-"""Discovery from job aggregators (LinkedIn, Indeed) by parsing public pages.
+"""Discovery from job boards without an API (LinkedIn, Indeed), by parsing
+their public pages.
 
 !! Both sites' Terms of Service prohibit automated access/scraping. !!
 These sources are gated behind LINKEDIN_ENABLED / INDEED_ENABLED (both default
@@ -22,7 +23,8 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from bs4 import BeautifulSoup
 
 from ..config import settings
-from .base import DiscoveredJob, PoliteClient, SourceDisabled, html_to_text, parse_epoch_ms, parse_iso
+from .base import (DiscoveredJob, PoliteClient, SearchQuery, SourceDisabled, html_to_text,
+                   parse_epoch_ms, parse_iso)
 from .urls import find_ats_url
 
 log = logging.getLogger(__name__)
@@ -46,18 +48,14 @@ def _check_block(resp, source: str):
 # --------------------------------------------------------------------------- #
 
 class LinkedInSource:
-    """LinkedIn guest job search + guest job detail pages.
-
-    searches config: [{"keywords": "software engineer", "location": "United States",
-                       "posted_within_hours": 24, "remote": true, "max_results": 100}]
-    """
+    """LinkedIn guest job search + guest job detail pages. No options."""
     name = "linkedin"
     needs_enrich = True
     SEARCH_URL = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostings/search"
     DETAIL_URL = "https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{id}"
     PAGE = 25
 
-    def __init__(self, client: PoliteClient, searches: list[dict]):
+    def __init__(self, client: PoliteClient, searches: list[SearchQuery], options: dict):
         if not settings.linkedin_enabled:
             raise SourceDisabled("LinkedIn discovery is disabled (set LINKEDIN_ENABLED=true)")
         self.client = client
@@ -66,12 +64,14 @@ class LinkedInSource:
     async def fetch(self) -> list[DiscoveredJob]:
         jobs: dict[str, DiscoveredJob] = {}
         for s in self.searches:
-            cap = min(int(s.get("max_results", 100)), settings.aggregator_max_results_per_search)
-            params = {"keywords": s["keywords"], "location": s.get("location", "")}
-            if s.get("posted_within_hours"):
-                params["f_TPR"] = f"r{int(s['posted_within_hours']) * 3600}"
-            if s.get("remote"):
+            cap = min(s.max_results, settings.aggregator_max_results_per_search)
+            params = {"keywords": s.keywords, "location": s.location}
+            if s.posted_within_days:
+                params["f_TPR"] = f"r{s.posted_within_days * 86400}"
+            if s.remote:
                 params["f_WT"] = "2"
+            if s.radius_km and not s.remote:
+                params["distance"] = str(max(5, round(s.radius_km * 0.621)))  # miles
             start = 0
             while start < cap:
                 resp = await self.client.get(self.SEARCH_URL, params={**params, "start": start}, retries=0)
@@ -155,9 +155,7 @@ class LinkedInSource:
 class IndeedSource:
     """Indeed public search results + viewjob pages.
 
-    searches config: [{"query": "python developer", "location": "Remote",
-                       "domain": "www.indeed.com", "posted_within_days": 1,
-                       "max_results": 50}]
+    options: {"domain": "www.indeed.com"}  (e.g. "uk.indeed.com", "ca.indeed.com")
 
     Note: Indeed sits behind aggressive bot protection. Expect 403s from plain
     HTTP clients; this source simply stops when that happens.
@@ -167,20 +165,24 @@ class IndeedSource:
     PAGE = 10
     _JOBCARDS_MARKER = 'window.mosaic.providerData["mosaic-provider-jobcards"]'
 
-    def __init__(self, client: PoliteClient, searches: list[dict]):
+    def __init__(self, client: PoliteClient, searches: list[SearchQuery], options: dict):
         if not settings.indeed_enabled:
             raise SourceDisabled("Indeed discovery is disabled (set INDEED_ENABLED=true)")
         self.client = client
         self.searches = searches
+        self.domain = options.get("domain", "www.indeed.com")
 
     async def fetch(self) -> list[DiscoveredJob]:
         jobs: dict[str, DiscoveredJob] = {}
+        domain = self.domain
         for s in self.searches:
-            domain = s.get("domain", "www.indeed.com")
-            cap = min(int(s.get("max_results", 50)), settings.aggregator_max_results_per_search)
-            params = {"q": s["query"], "l": s.get("location", "")}
-            if s.get("posted_within_days"):
-                params["fromage"] = str(s["posted_within_days"])
+            cap = min(s.max_results, settings.aggregator_max_results_per_search)
+            # Indeed treats "Remote" as a location; it can't be combined with another.
+            params = {"q": s.keywords, "l": "Remote" if s.remote else s.location}
+            if s.radius_km and not s.remote:
+                params["radius"] = str(max(5, round(s.radius_km * 0.621)))  # miles
+            if s.posted_within_days:
+                params["fromage"] = str(s.posted_within_days)
             start = 0
             while start < cap:
                 resp = await self.client.get(f"https://{domain}/jobs",

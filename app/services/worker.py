@@ -1,9 +1,9 @@
 import asyncio
-from sqlalchemy import select
+from sqlalchemy import or_, func, select
 from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import SessionLocal
-from ..models import Application, ApplicationStatus
+from ..models import Application, ApplicationStatus, Job
 from .evaluator import JobEvaluator
 from .state_machine import transition
 from ..ats.playwright_worker import BrowserWorker
@@ -37,12 +37,16 @@ class ApplicationWorker:
         try:
             app = db.scalar(
                 select(Application)
+                .join(Job)
                 .where(Application.status.in_([
                     ApplicationStatus.DISCOVERED.value,
                     ApplicationStatus.EVALUATED.value,
                     ApplicationStatus.QUEUED.value,
                 ]))
-                .order_by(Application.id)
+                # Never apply outside the user's area.
+                .where(or_(Job.location_match.is_(None), Job.location_match != "elsewhere"))
+                # Jobs in the user's area first (location_rank 0 = local).
+                .order_by(func.coalesce(Job.location_rank, 5), Application.id)
             )
             if not app:
                 return False

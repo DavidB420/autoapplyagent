@@ -1,0 +1,77 @@
+[
+ {
+  "ats": "avature",
+  "board": "walmart.avature.net",
+  "host": "walmart.avature.net",
+  "name": "Walmart",
+  "careers_url": "https://careers.walmart.com"
+ },
+ {
+  "ats": "greenhouse",
+  "board": "stripe",
+  "name": "Stripe"
+ },
+ {
+  "ats": "icims",
+  "board": "internal-workingatbooking.icims.com",
+  "host": "internal-workingatbooking.icims.com",
+  "name": "Booking.com",
+  "careers_url": "https://www.booking.com/careers"
+ },
+ {
+  "ats": "successfactors",
+  "board": "performancemanager5.successfactors.eu",
+  "host": "performancemanager5.successfactors.eu",
+  "name": "SAP",
+  "careers_url": "https://careers.sap.com"
+ },
+ {
+  "ats": "workday",
+  "board": "accenture/AccentureCareers",
+  "host": "accenture.wd103.myworkdayjobs.com",
+  "name": "Accenture",
+  "careers_url": "https://www.accenture.com"
+ },
+ {
+  "ats": "workday",
+  "board": "ghr/lateral-us",
+  "host": "ghr.wd1.myworkdayjobs.com",
+  "name": "Bank of America",
+  "careers_url": "https://www.bankofamerica.com/careers"
+ },
+ {
+  "ats": "workday",
+  "board": "nvidia/NVIDIAExternalCareerSite",
+  "host": "nvidia.wd5.myworkdayjobs.com",
+  "name": "NVIDIA",
+  "careers_url": "https://jobs.nvidia.com"
+ },
+ {
+  "ats": "workday",
+  "board": "rbc/RBCGLOBAL1",
+  "host": "rbc.wd3.myworkdayjobs.com",
+  "name": "Royal Bank of Canada",
+  "careers_url": "https://www.rbc.com/careers"
+ },
+ {
+  "ats": "workday",
+  "board": "target/targetcareers",
+  "host": "target.wd5.myworkdayjobs.com",
+  "name": "Target",
+  "careers_url": "https://www.target.com/careers"
+ },
+ {
+  "ats": "workday",
+  "board": "toyota/TMNA",
+  "host": "toyota.wd503.myworkdayjobs.com",
+  "name": "Toyota",
+  "careers_url": "https://www.toyota.com/careers"
+ },
+ {
+  "ats": "workday",
+  "board": "unilever/Unilever_Experienced_Professionals",
+  "host": "unilever.wd3.myworkdayjobs.com",
+  "name": "Unilever",
+  "careers_url": "https://careers.unilever.com"
+ }
+]
