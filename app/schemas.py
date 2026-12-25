@@ -12,6 +12,12 @@ class JobCreate(BaseModel):
 
 class JobResponse(JobCreate):
     id: int
+    url: str
+    source: str | None = None
+    listing_url: str | None = None
+    posted_at: datetime | None = None
+    location_match: str | None = None
+    distance_km: float | None = None
     model_config = {"from_attributes": True}
 
 class ApplicationResponse(BaseModel):
