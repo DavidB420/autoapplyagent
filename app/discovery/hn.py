@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from bs4 import BeautifulSoup
 
 from . import companies as registry
-from .base import DiscoveredJob, PoliteClient, SearchQuery, html_to_text, parse_iso
+from .base import DiscoveredJob, PoliteClient, SearchQuery, html_to_text, parse_iso, too_old
 
 log = logging.getLogger(__name__)
 
@@ -129,7 +129,9 @@ class HNWhosHiringSource:
             if not info:
                 continue
             haystack = f"{info['title']} {info['text']}"
-            if not any(s.matches(haystack) for s in self.searches):
+            posted_at = parse_iso(post.get("created_at"))
+            if not any(s.matches(haystack) and not too_old(posted_at, s.posted_within_days)
+                       for s in self.searches):
                 continue
             hn_url = f"https://news.ycombinator.com/item?id={post['id']}"
             apply = next((l for l in info["links"] if registry.board_from_url(l)), None) \
@@ -137,7 +139,7 @@ class HNWhosHiringSource:
             jobs.append(DiscoveredJob(
                 source="hn", source_id=str(post["id"]), title=info["title"],
                 company=info["company"], location=info["location"], description=info["text"],
-                posted_at=parse_iso(post.get("created_at")), url=apply or hn_url,
+                posted_at=posted_at, url=apply or hn_url,
                 listing_url=hn_url, extra={"thread": latest.get("title")},
             ))
         return jobs

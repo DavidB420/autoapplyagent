@@ -4,7 +4,7 @@ import logging
 import random
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol
 from urllib.parse import urlparse
 
@@ -211,6 +211,15 @@ def parse_iso(value: str | None) -> datetime | None:
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def too_old(posted: datetime | None, days: int | None) -> bool:
+    """Older than a search's posted_within_days. Unknown dates are kept."""
+    if not days or not posted:
+        return False
+    if posted.tzinfo is None:
+        posted = posted.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - posted).days > days
 
 
 def parse_epoch_ms(value) -> datetime | None:

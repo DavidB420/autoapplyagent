@@ -4,21 +4,12 @@ Unlike LinkedIn/Indeed these allow programmatic access, so they're usable
 without the scraping gates. Each one honors the shared `searches` list.
 """
 import logging
-from datetime import datetime, timezone
 
 from ..config import settings
 from .base import (DiscoveredJob, PoliteClient, SearchQuery, SourceDisabled, html_to_text,
-                   inline_text, parse_iso)
+                   inline_text, parse_iso, too_old)
 
 log = logging.getLogger(__name__)
-
-
-def _too_old(posted: datetime | None, days: int | None) -> bool:
-    if not days or not posted:
-        return False
-    if posted.tzinfo is None:
-        posted = posted.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - posted).days > days
 
 
 class AdzunaSource:
@@ -120,7 +111,7 @@ class RemotiveSource:
             resp.raise_for_status()
             for r in resp.json().get("jobs") or []:
                 job = self.parse_result(r)
-                if not _too_old(job.posted_at, s.posted_within_days):
+                if not too_old(job.posted_at, s.posted_within_days):
                     jobs.setdefault(job.source_id, job)
         return list(jobs.values())
 
@@ -164,7 +155,7 @@ class RemoteOKSource:
                 continue  # first element is a legal notice
             haystack = " ".join([r.get("position") or "", *(r.get("tags") or [])])
             job = self.parse_result(r)
-            if any(s.matches(haystack) and not _too_old(job.posted_at, s.posted_within_days)
+            if any(s.matches(haystack) and not too_old(job.posted_at, s.posted_within_days)
                    for s in self.searches):
                 jobs.setdefault(job.source_id, job)
         return list(jobs.values())

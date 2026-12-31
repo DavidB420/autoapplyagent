@@ -22,7 +22,7 @@ from bs4 import BeautifulSoup
 from ..models import Company, CompanyStatus
 from . import companies as registry
 from .base import (DiscoveredJob, PoliteClient, SearchQuery, html_to_text, parse_epoch_ms,
-                   parse_iso)
+                   parse_iso, too_old)
 
 log = logging.getLogger(__name__)
 
@@ -355,7 +355,8 @@ class CompanyBoardsSource:
         self.stats: dict[str, int] = {}
 
     def _matches(self, job: DiscoveredJob) -> bool:
-        return any(s.matches(job.title) for s in self.searches)
+        return any(s.matches(job.title) and not too_old(job.posted_at, s.posted_within_days)
+                   for s in self.searches)
 
     def _paused(self, ats: str) -> bool:
         return registry.cooldown_until(ats) is not None

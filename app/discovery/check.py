@@ -22,7 +22,7 @@ import httpx
 from ..db import SessionLocal
 from ..models import Company, CompanyStatus
 from . import companies as registry
-from .base import DiscoveredJob, PoliteClient, SearchQuery
+from .base import DiscoveredJob, PoliteClient, SearchQuery, too_old
 from .company_boards import ADAPTERS, BoardGone, BoardRetryLater, Workday
 
 log = logging.getLogger(__name__)
@@ -150,7 +150,8 @@ async def check_company(service, company_id: int, browser_context=None, mode: st
             return {**result, "status": "paused" if paused else "error",
                     "note": "Rate limited; this ATS is cooling down"}
 
-        matched = [j for j in jobs if any(s.matches(j.title) for s in searches)]
+        matched = [j for j in jobs if any(
+            s.matches(j.title) and not too_old(j.posted_at, s.posted_within_days) for s in searches)]
         registry.record_poll(c.id, job_count=len(jobs), matched=len(matched))
         report = await service.run_adhoc(_CheckedJobs(matched, adapter))
         return {**result, "status": "ok", "method": method, "fetched": len(jobs),
