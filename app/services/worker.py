@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..ats.base import ATSAdapter, FieldType, FormField, NeedsHuman, ResolvedAnswer, StepResult
@@ -35,7 +35,7 @@ from ..candidate.service import (
 from ..config import settings
 from ..db import SessionLocal
 from ..models import (Application, ApplicationEvent, ApplicationField, ApplicationMode,
-                      ApplicationStatus as S, CandidateDocument)
+                      ApplicationStatus as S, CandidateDocument, Job)
 from .answer_bank import AnswerBank
 from .answers import AnswerResolver, encode_answer, field_signature
 from .credentials import DbCredentialStore
@@ -224,8 +224,12 @@ class ApplicationWorker:
             transition(db, app, S.QUEUED, "Approved; browser page was closed, restarting with saved answers")
             return True
 
-        app = db.scalar(select(Application).where(Application.status.in_(
-            [S.DISCOVERED.value, S.EVALUATED.value])).order_by(Application.id))
+        # Never apply outside the user's area.
+        in_area = or_(Job.location_match.is_(None), Job.location_match != "elsewhere")
+
+        app = db.scalar(select(Application).join(Job).where(
+            Application.status.in_([S.DISCOVERED.value, S.EVALUATED.value]), in_area
+        ).order_by(Application.id))
         if app:
             if app.status == S.DISCOVERED.value:
                 transition(db, app, S.EVALUATED, f"score={app.score}")
@@ -235,7 +239,10 @@ class ApplicationWorker:
                 transition(db, app, S.QUEUED)
             return True
 
-        app = db.scalar(select(Application).where(Application.status == S.QUEUED.value).order_by(Application.id))
+        # Jobs in the user's area first (location_rank 0 = local).
+        app = db.scalar(select(Application).join(Job).where(
+            Application.status == S.QUEUED.value, in_area
+        ).order_by(func.coalesce(Job.location_rank, 5), Application.id))
         if not app or time.monotonic() < self.next_start_at:
             return False
         if self._started_today(db) >= settings.max_applications_per_day:
