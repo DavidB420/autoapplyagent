@@ -1,9 +1,11 @@
 import pytest
+from fastapi.testclient import TestClient
+from pydantic import ValidationError
 from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase
 
 from app.candidate.resume_parser import extract_resume_text
-from app.models import Base, GeneratedAnswer
+from app.candidate.service import select_default_document, select_document_for_job
+from app.models import Base, CandidateDocument, GeneratedAnswer, Job
 
 
 def test_extract_plain_text_resume():
@@ -84,3 +86,141 @@ def test_structured_resume_extraction_parses_json(monkeypatch):
     result = asyncio.run(LLMClient().extract_resume("Test Candidate - Python"))
     assert result["full_name"] == "Test Candidate"
     assert result["skills"] == ["Python"]
+
+
+def test_candidate_profile_schema_validates_contact_and_work_history():
+    from app.schemas import CandidateProfileUpdate
+
+    payload = CandidateProfileUpdate.model_validate({
+        "contact": {"name": "Casey Example", "email": "casey@example.com"},
+        "work_history": [{
+            "employer": "Acme",
+            "title": "Engineer",
+            "start": "2024-01",
+        }],
+        "education": [{"school": "Example University", "degree": "BSc"}],
+    })
+    assert payload.contact.email == "casey@example.com"
+    assert payload.work_history[0].employer == "Acme"
+    assert payload.self_identification.gender == "I don't wish to answer"
+
+    with pytest.raises(ValidationError):
+        CandidateProfileUpdate.model_validate({"contact": {"email": "not-an-email"}})
+    with pytest.raises(ValidationError):
+        CandidateProfileUpdate.model_validate({"education": [{"degree": "BSc"}]})
+
+
+def test_candidate_profile_get_and_put_preserve_flat_and_structured(db_factory, monkeypatch):
+    import app.candidate.routes as routes
+    from app.main import app
+
+    monkeypatch.setattr(routes, "SessionLocal", db_factory)
+    client = TestClient(app)
+    response = client.put("/candidate/profile", json={
+        "full_name": "Casey Example",
+        "email": "casey@example.com",
+        "contact": {"country": "Canada"},
+        "work_authorization": {
+            "authorized_to_work": True,
+            "requires_sponsorship": False,
+        },
+        "skills": ["Python"],
+    })
+    assert response.status_code == 200
+    assert response.json()["full_name"] == "Casey Example"
+    assert response.json()["contact"]["country"] == "Canada"
+    assert response.json()["structured_profile"]["skills"] == ["Python"]
+
+    stored = client.get("/candidate/profile").json()
+    assert stored["email"] == "casey@example.com"
+    assert stored["contact"]["email"] == "casey@example.com"
+    assert stored["work_authorization"]["authorized_to_work"] is True
+
+
+def test_document_upload_type_label_text_and_default(db_factory, tmp_path, monkeypatch):
+    import app.candidate.routes as routes
+    from app.main import app
+    from app.models import CandidateDocument
+
+    monkeypatch.setattr(routes, "SessionLocal", db_factory)
+    client = TestClient(app)
+    first = client.post(
+        "/candidate/documents",
+        files={"file": ("general.txt", b"general resume", "text/plain")},
+        data={"type": "resume", "label": "General resume", "is_default": "true"},
+    )
+    assert first.status_code == 200
+    assert first.json()["type"] == "resume"
+    assert first.json()["document_type"] == "resume"
+    assert first.json()["label"] == "General resume"
+    assert first.json()["is_default"] is True
+    assert first.json()["text"] == "general resume"
+
+    second = client.post(
+        "/candidate/documents",
+        files={"file": ("ml.txt", b"machine learning", "text/plain")},
+        data={"document_type": "resume", "label": "ML resume", "is_default": "true"},
+    )
+    assert second.status_code == 200
+    listed = client.get("/candidate/documents").json()
+    assert [d["is_default"] for d in listed] == [True, False]
+
+    db = db_factory()
+    assert select_default_document(db, "resume").id == second.json()["id"]
+    assert db.get(CandidateDocument, first.json()["id"]).path
+    db.close()
+
+    assert client.post(
+        "/candidate/documents",
+        files={"file": ("bad.txt", b"bad", "text/plain")},
+        data={"type": "portfolio"},
+    ).status_code == 422
+
+
+def test_candidate_document_legacy_constructor_keeps_new_semantics():
+    from app.models import CandidateDocument
+
+    document = CandidateDocument(
+        original_filename="resume.txt",
+        stored_filename="stored.txt",
+        document_type="resume",
+        size_bytes=1,
+        sha256="0" * 64,
+        extracted_text="resume text",
+    )
+    assert document.type == "resume"
+    assert document.file_path() == "stored.txt"
+    assert document.document_text() == "resume text"
+
+
+def test_nondefault_resume_is_selected_by_job_relevance(db_factory):
+    db = db_factory()
+    documents = [
+        CandidateDocument(
+            original_filename="backend.txt",
+            stored_filename="backend.txt",
+            document_type="resume",
+            size_bytes=1,
+            sha256="a" * 64,
+            extracted_text="Python backend APIs PostgreSQL distributed systems",
+        ),
+        CandidateDocument(
+            original_filename="ml.txt",
+            stored_filename="ml.txt",
+            document_type="resume",
+            size_bytes=1,
+            sha256="b" * 64,
+            extracted_text="Machine learning PyTorch computer vision",
+        ),
+    ]
+    db.add_all(documents)
+    job = Job(
+        external_id="job-ml",
+        title="Machine Learning Engineer",
+        company="Example",
+        url="https://example.com/job-ml",
+        description="Build PyTorch computer vision models",
+    )
+    db.commit()
+    selected = select_document_for_job(db, "resume", job)
+    assert selected.original_filename == "ml.txt"

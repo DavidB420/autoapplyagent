@@ -1,0 +1,43 @@
+<!doctype html><html><head><script src="/fx/wd.js"></script></head><body>
+<ol data-automation-id="progressBar">
+  <li data-automation-id="progressBarActiveStep"><label>current step 1 of 4</label><label>My Information</label></li>
+  <li><label>My Experience</label></li><li><label>Voluntary Disclosures</label></li><li><label>Review</label></li>
+</ol>
+<div data-automation-id="applyFlowPage">
+  <h2>My Information</h2>
+  <div data-automation-id="formField-sourcePrompt">
+    <label id="src-label">How Did You Hear About Us?<abbr title="required">*</abbr></label>
+    <button aria-haspopup="listbox" aria-controls="src-list" aria-labelledby="src-label">Select One</button>
+    <ul role="listbox" id="src-list" hidden>
+      <li role="option" data-automation-id="promptOption">Job Board</li>
+      <li role="option" data-automation-id="promptOption">LinkedIn</li>
+      <li role="option" data-automation-id="promptOption">Referral</li>
+    </ul>
+  </div>
+  <div data-automation-id="formField-country">
+    <label id="country-label">Country<abbr title="required">*</abbr></label>
+    <button aria-haspopup="listbox" aria-controls="country-list" aria-labelledby="country-label">Select One</button>
+    <ul role="listbox" id="country-list" hidden>
+      <li role="option" data-automation-id="promptOption">Canada</li>
+      <li role="option" data-automation-id="promptOption">United States of America</li>
+    </ul>
+  </div>
+  <div data-automation-id="formField-legalNameSection_firstName">
+    <label for="fn">First Name<abbr title="required">*</abbr></label>
+    <input id="fn" data-automation-id="legalNameSection_firstName" type="text">
+  </div>
+  <div data-automation-id="formField-legalNameSection_lastName">
+    <label for="ln">Last Name<abbr title="required">*</abbr></label>
+    <input id="ln" data-automation-id="legalNameSection_lastName" type="text">
+  </div>
+  <div data-automation-id="formField-email">
+    <label for="em">Email Address<abbr title="required">*</abbr></label>
+    <input id="em" data-automation-id="email" type="text">
+  </div>
+  <div data-automation-id="formField-phone-number">
+    <label for="ph">Phone Number<abbr title="required">*</abbr></label>
+    <input id="ph" data-automation-id="phone-number" type="text">
+  </div>
+</div>
+<button data-automation-id="bottom-navigation-next-button" onclick="wdNext('step1', 'step2')">Save and Continue</button>
+</body></html>

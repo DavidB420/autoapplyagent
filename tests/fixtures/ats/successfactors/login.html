@@ -1,0 +1,15 @@
+<!doctype html>
+<html><body>
+<h1>Candidate account</h1>
+<form id="login">
+  <label for="email">Email</label><input id="email" type="email">
+  <label for="password">Password</label><input id="password" type="password">
+  <button type="button" id="next">Sign in</button>
+</form>
+<script>
+next.onclick = () => {
+  localStorage.setItem('sf:login', JSON.stringify({email: email.value}));
+  location.href = '/fx/profile';
+};
+</script>
+</body></html>

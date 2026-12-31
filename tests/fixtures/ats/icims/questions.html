@@ -1,0 +1,15 @@
+<!doctype html><html><head><script src="/fx/ic.js"></script></head><body>
+<h1 class="iCIMS_Header">Screening Questions</h1>
+<form onsubmit="return false">
+  <fieldset><legend>Are you legally authorized to work in the United States? *</legend>
+    <label><input type="radio" name="auth" value="Yes" required> Yes</label>
+    <label><input type="radio" name="auth" value="No"> No</label>
+  </fieldset>
+  <label for="sp">Will you now or in the future require visa sponsorship? *</label>
+  <select id="sp" name="sponsor" required><option value="">Select</option><option>Yes</option><option>No</option></select>
+  <label for="yrs">Years of professional Python experience *</label>
+  <select id="yrs" name="years" required><option value="">Select</option><option>0-1</option><option>2-4</option><option>5+</option></select>
+  <label for="why">Why are you interested in this role?</label><textarea id="why" name="why"></textarea>
+  <button type="button" onclick="icNext('questions', 'final')">Next</button>
+</form>
+</body></html>

@@ -1,0 +1,14 @@
+<!doctype html><html><head><script src="/fx/ic.js"></script></head><body>
+<h1 class="iCIMS_Header">Candidate Profile</h1>
+<form onsubmit="return false">
+  <label for="fn">First Name *</label><input id="fn" name="firstname" required>
+  <label for="ln">Last Name *</label><input id="ln" name="lastname" required>
+  <label for="em">Email *</label><input id="em" name="email" type="email" required>
+  <label for="ph">Phone</label><input id="ph" name="phone" type="tel">
+  <label for="ct">City</label><input id="ct" name="city">
+  <label for="co">Country *</label>
+  <select id="co" name="country" required><option value="">-- Select --</option><option>Canada</option><option>United States</option></select>
+  <label for="cv">Upload your resume *</label><input id="cv" name="resume" type="file" required>
+  <button type="button" onclick="icNext('profile', 'experience')">Next</button>
+</form>
+</body></html>
