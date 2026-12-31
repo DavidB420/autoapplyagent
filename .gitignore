@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.coverage
+htmlcov/
+data/*.db
+data/*.db-*
+browser-profile/*
+!browser-profile/.gitkeep
+.git/
+.vs/
+.idea/
+.vscode/
+
+# Uploaded candidate documents (may contain personal information)
+data/documents/

@@ -29,6 +29,13 @@ class Job(Base):
     url: Mapped[str] = mapped_column(Text)
     ats: Mapped[str | None] = mapped_column(String(100))
     description: Mapped[str | None] = mapped_column(Text)
+    source: Mapped[str | None] = mapped_column(String(50), index=True)
+    source_id: Mapped[str | None] = mapped_column(String(255), index=True)
+    listing_url: Mapped[str | None] = mapped_column(Text)
+    posted_at: Mapped[datetime | None] = mapped_column(DateTime)
+    location_match: Mapped[str | None] = mapped_column(String(30))   # local, remote, ... (geo.py)
+    location_rank: Mapped[int | None] = mapped_column(Integer, index=True)  # 0 = local; lower first
+    distance_km: Mapped[float | None] = mapped_column()
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     applications: Mapped[list["Application"]] = relationship(back_populates="job")
 
@@ -76,6 +83,41 @@ class CandidateProfile(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
 
+class CompanyStatus(str, Enum):
+    UNVERIFIED = "unverified"  # found somewhere, board not checked yet
+    ACTIVE = "active"          # board API answered; polled for jobs
+    DEAD = "dead"              # board 404s / keeps failing; skipped
+    UNSUPPORTED = "unsupported"  # known careers site on an ATS we can't poll yet
+    RESOLVED = "resolved"      # careers page already checked for a board
+
+
+class Company(Base):
+    """A company job board that discovery polls. Grows automatically as
+    boards are found in job links, HN posts, career pages, and the seed list."""
+    __tablename__ = "companies"
+    __table_args__ = (UniqueConstraint("ats", "board", name="uq_company_board"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ats: Mapped[str] = mapped_column(String(50), index=True)      # greenhouse, lever, ashby, workday, ...
+    board: Mapped[str] = mapped_column(String(255))               # token / slug / org; workday: "tenant/site"
+    host: Mapped[str | None] = mapped_column(String(255))         # workday host, lever region host
+    name: Mapped[str | None] = mapped_column(String(500))
+    careers_url: Mapped[str | None] = mapped_column(Text)
+    found_via: Mapped[str | None] = mapped_column(String(100))    # seed, hn, careers_page, job_link, manual
+    status: Mapped[str] = mapped_column(String(20), default=CompanyStatus.UNVERIFIED.value, index=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
+    runs_without_match: Mapped[int] = mapped_column(Integer, default=0)
+    last_job_count: Mapped[int | None] = mapped_column(Integer)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime)
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class DiscoveryState(Base):
+    """Small key/value store for discovery bookkeeping (e.g. processed HN threads)."""
+    __tablename__ = "discovery_state"
+    key: Mapped[str] = mapped_column(String(255), primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 class GeneratedAnswer(Base):
     __tablename__ = "generated_answers"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
