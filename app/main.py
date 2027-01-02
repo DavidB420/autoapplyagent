@@ -7,7 +7,6 @@ from sqlalchemy.orm import Session
 from .db import SessionLocal, init_db
 from pydantic import BaseModel, Field
 from .discovery.check import check_company
-from .ats.playwright_worker import BrowserWorker
 from .models import Job, Application, ApplicationStatus, ApplicationEvent, Company
 from .discovery import companies as company_registry
 from .schemas import JobCreate, JobResponse, ApplicationResponse
@@ -152,6 +151,14 @@ def discovery_sources():
             for name in SOURCE_REGISTRY
         },
         "last_run": [asdict(r) for r in discovery.last_reports],
+        # Per-ATS access state. When an ATS is "blocked", polling won't get
+        # through (Cloudflare bot challenge): set up job alerts on the company's
+        # careers site instead - the email_alerts source reads those.
+        "ats_access": {
+            ats: company_registry.cooldown_status(ats)
+            for ats in company_registry.SUPPORTED_ATS
+            if company_registry.cooldown_status(ats)["state"] != "ok"
+        } or {"state": "all ok"},
     }
 
 @app.post("/discovery/run")
@@ -227,16 +234,8 @@ async def check_company_now(payload: CompanyCheck, db: Session = Depends(db_sess
         company_id = db.scalar(select(Company.id).where(Company.ats == ref.ats,
                                                          Company.board == ref.board))
     try:
-        context = worker.browser.context if worker.browser else None
-        if context is not None or payload.mode == "api":
-            return await check_company(discovery, company_id, context, payload.mode)
-        # Application worker stopped: use a short-lived browser for this check.
-        temp = BrowserWorker()
-        await temp.start()
-        try:
-            return await check_company(discovery, company_id, temp.context, payload.mode)
-        finally:
-            await temp.stop()
+        # check_company launches its own dedicated browser for the Workday path.
+        return await check_company(discovery, company_id, payload.mode)
     except LookupError as exc:
         raise HTTPException(404, str(exc))
     except RuntimeError as exc:

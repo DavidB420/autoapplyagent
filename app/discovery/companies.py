@@ -372,7 +372,11 @@ def revive_dead(ats: str, flag: str) -> int:
 # --------------------------------------------------------------------------- #
 
 COOLDOWN_FIRST = timedelta(hours=6)
-COOLDOWN_MAX = timedelta(hours=48)
+# Escalates 6h -> 12h -> 24h -> 48h -> 96h -> 7d. After enough consecutive
+# challenges the ATS is effectively "blocked" and we only probe it weekly,
+# instead of hammering a site that clearly won't let an HTTP client in.
+COOLDOWN_MAX = timedelta(days=7)
+BLOCKED_AFTER = 5  # consecutive trips at which we call it "blocked"
 
 
 def cooldown_until(ats: str) -> datetime | None:
@@ -381,12 +385,31 @@ def cooldown_until(ats: str) -> datetime | None:
     return until if until and until > now() else None
 
 
+def cooldown_trips(ats: str) -> int:
+    return int(state_get(f"cooldown:{ats}:trips") or 0)
+
+
+def cooldown_status(ats: str) -> dict:
+    """For /discovery/sources: whether an ATS is paused/blocked and until when."""
+    until = cooldown_until(ats)
+    trips = cooldown_trips(ats)
+    if not until:
+        return {"state": "ok"}
+    return {
+        "state": "blocked" if trips >= BLOCKED_AFTER else "paused",
+        "until": until.isoformat(),
+        "consecutive_challenges": trips,
+    }
+
+
 def start_cooldown(ats: str) -> datetime:
-    trips = int(state_get(f"cooldown:{ats}:trips") or 0) + 1
+    trips = cooldown_trips(ats) + 1
     until = now() + min(COOLDOWN_FIRST * 2 ** (trips - 1), COOLDOWN_MAX)
     state_set(f"cooldown:{ats}", until.isoformat())
     state_set(f"cooldown:{ats}:trips", str(trips))
-    log.warning("%s is rate limiting/challenging us; pausing it until %s UTC", ats, until.strftime("%Y-%m-%d %H:%M"))
+    how = "blocked (Cloudflare); weekly recheck" if trips >= BLOCKED_AFTER else "pausing"
+    log.warning("%s is challenging/rate-limiting us (%dx); %s until %s UTC",
+                ats, trips, how, until.strftime("%Y-%m-%d %H:%M"))
     return until
 
 

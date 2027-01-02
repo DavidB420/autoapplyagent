@@ -1,9 +1,12 @@
 import asyncio
 import json
 import os
+import tempfile
 
 # Never touch ./data/job_agent.db from tests, even from a router a fixture forgot to patch.
-os.environ["DATABASE_URL"] = "sqlite://"
+# A temp file rather than in-memory: some code reads the database from worker threads.
+_DB_DIR = tempfile.TemporaryDirectory(prefix="autoapply-test-")
+os.environ["DATABASE_URL"] = f"sqlite:///{_DB_DIR.name}/test.db"
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -13,7 +16,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.config import Settings, settings
-from app.db import Base
+from app.db import Base, engine as app_engine, init_db
 from app.models import CandidateDocument, CandidateProfile
 from app.services.llm import AnswerResult
 
@@ -38,6 +41,15 @@ def db_factory(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "auto_submit", False)
     yield factory
     engine.dispose()
+
+
+@pytest.fixture
+def fresh_db():
+    """Empty tables in the app's own (throwaway) database, for code using app.db.SessionLocal."""
+    assert (app_engine.url.database or "").startswith(_DB_DIR.name), "refusing to wipe a real database"
+    Base.metadata.drop_all(bind=app_engine)
+    init_db()
+    yield
 
 
 @pytest.fixture

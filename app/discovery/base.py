@@ -119,6 +119,52 @@ def host_delay(host: str, default: float) -> float:
     return default
 
 
+# Response classes, so each outcome is handled and reported distinctly rather
+# than all lumped together as "429". CHALLENGE is a Cloudflare bot check we do
+# NOT try to defeat: we report the board as challenged and back off.
+SUCCESS = "success"
+RATE_LIMITED = "rate_limited"
+CHALLENGE = "cloudflare_challenge"
+ACCESS_DENIED = "access_denied"
+SERVER_ERROR = "server_error"
+HTTP_ERROR = "http_error"
+
+
+def classify_response(resp: httpx.Response) -> str:
+    # Cloudflare marks a served challenge with this header on any status code.
+    if resp.headers.get("cf-mitigated") == "challenge":
+        return CHALLENGE
+    code = resp.status_code
+    if code == 429:
+        # A 429 that is really a challenge page (no Retry-After, CF markers).
+        if "cf-mitigated" in resp.headers or _looks_like_cf_challenge(resp):
+            return CHALLENGE
+        return RATE_LIMITED
+    if code in (403, 503) and _looks_like_cf_challenge(resp):
+        return CHALLENGE
+    if code in (401, 403):
+        return ACCESS_DENIED
+    if code in (500, 502, 503, 504):
+        return SERVER_ERROR
+    if code >= 400:
+        return HTTP_ERROR
+    return SUCCESS
+
+
+def _looks_like_cf_challenge(resp: httpx.Response) -> bool:
+    if resp.headers.get("server", "").lower() != "cloudflare":
+        return False
+    # Only inspect obviously-HTML bodies; API JSON never contains these.
+    ctype = resp.headers.get("content-type", "")
+    if "html" not in ctype and ctype:
+        return False
+    try:
+        body = resp.text[:4000].lower()
+    except Exception:
+        return False
+    return any(m in body for m in ("cf-chl-", "challenge-platform", "just a moment", "cf_chl"))
+
+
 class PoliteClient:
     """httpx wrapper with a per-host minimum delay, jitter, and retry/backoff.
 
@@ -136,6 +182,12 @@ class PoliteClient:
             # Generous read timeout: some feeds return multi-MB responses.
             timeout=httpx.Timeout(connect=15, read=90, write=30, pool=30),
             follow_redirects=True,
+            # HTTP/2 lets the server negotiate h2 (what most browsers and APIs
+            # speak) over the same connection. This is honest protocol
+            # negotiation via ALPN, NOT TLS-fingerprint spoofing: we don't forge
+            # a browser's ClientHello. If a host still challenges us, we respect
+            # it (see classify_response / the cf-mitigated handling below).
+            http2=True,
             headers={
                 "User-Agent": settings.discovery_user_agent,
                 "Accept-Language": "en-US,en;q=0.9",
@@ -167,10 +219,11 @@ class PoliteClient:
                 log.warning("%s %s -> %s, retrying in %ds", method, url, type(exc).__name__, backoff)
                 await asyncio.sleep(backoff)
                 continue
-            if resp.headers.get("cf-mitigated") == "challenge":
+            kind = classify_response(resp)
+            if kind == CHALLENGE:
                 # A bot challenge, not a rate limit: retrying only prolongs the block.
                 return resp
-            if resp.status_code in (429, 500, 502, 503, 504) and attempt < retries:
+            if kind in (RATE_LIMITED, SERVER_ERROR) and attempt < retries:
                 retry_after = resp.headers.get("Retry-After", "")
                 backoff = float(retry_after) if retry_after.isdigit() else 2 ** (attempt + 2)
                 log.warning("%s %s -> %s, retrying in %.0fs", method, url, resp.status_code, backoff)

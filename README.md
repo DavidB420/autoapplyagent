@@ -56,17 +56,33 @@ Job discovery (app/discovery/):
   GET /companies and /companies/stats show the registry.
   Companies on ATSes we can't poll yet (SuccessFactors, Oracle, iCIMS, Taleo,
   Avature, Eightfold) are recorded as "unsupported" for future adapters.
-  Workday is behind Cloudflare, which rate-limits/challenges busy clients: it
-  is polled slowly (6 s apart, at most `max_workday_boards_per_run`, default
-  20) and on the first 429 all Workday sites pause for 6 h (doubling, up to
-  48 h). Being rate limited never retires a board.
+  Workday is behind Cloudflare, which since ~Nov 2026 serves a bot challenge
+  (`cf-mitigated: challenge`) to plain HTTP clients on many tenants. We do NOT
+  spoof our way past it - no TLS-fingerprint/ClientHello forging, no stealth
+  browser, no proxies. Two honest transports are tried, and if a challenge
+  still comes back we respect it:
+    * httpx over HTTP/2 (normal protocol negotiation);
+    * if that's challenged, a **real, unmodified headless Chromium** (via
+      `workday_browser_fallback`, default on, up to `workday_browser_max`
+      boards per run, default 6) loads the public careers page in a fresh
+      context and reads its JSON feed - a genuine browser satisfying the check
+      the way it's meant to, with no stealth. Jobs found this way skip the
+      httpx detail-enrich. Success is intermittent (Cloudflare flaps per IP);
+      when the browser is challenged too, we stop.
+  On a challenge/429, all Workday sites pause; the pause escalates
+  6h -> 12h -> 24h -> 48h -> 7d, and after 5 straight challenges the ATS is
+  reported "blocked" in GET /discovery/sources (`ats_access`) and only probed
+  weekly. Challenges never retire a board. Polling is slow (6 s apart, at most
+  `max_workday_boards_per_run`, default 20) and reads only until it reaches
+  jobs already saved. **The most reliable way to get Workday jobs is job-alert
+  emails (below)** - they arrive by email and aren't subject to the challenge.
 - Check one company now (top targets): POST /companies/check
   {"url": "https://adobe.wd5.myworkdayjobs.com/external_experienced"}.
-  Uses the public API; for Workday, if the API is paused it opens the public
-  careers page in the app's browser (one page per search, human pace) and
-  reads the jobs it loads. No anti-detection: if the page shows a bot
-  challenge the check stops and returns "challenged". `"mode": "api"` or
-  `"browser"` forces one path. Matching jobs go through the normal filters.
+  Uses the public API; for Workday, if the API is challenged it launches a
+  real headless browser (fresh context), loads the public careers page and
+  reads its jobs. No anti-detection: if the browser is challenged too the
+  check returns "challenged". `"mode": "api"` or `"browser"` forces one path.
+  Matching jobs go through the normal filters.
 - Workday job alerts: on a company's Workday careers site, use "Create Job
   Alert" (needs an account on that site) with the Gmail address the agent
   reads. The `email_alerts` source picks up those emails (sender

@@ -13,9 +13,10 @@ Results go through the normal pipeline (title/location filters, dedup,
 descriptions, saving).
 """
 import asyncio
+import json
 import logging
 import random
-from urllib.parse import quote
+from contextlib import asynccontextmanager
 
 import httpx
 
@@ -23,7 +24,7 @@ from ..db import SessionLocal
 from ..models import Company, CompanyStatus
 from . import companies as registry
 from .base import DiscoveredJob, PoliteClient, SearchQuery, too_old
-from .company_boards import ADAPTERS, BoardGone, BoardRetryLater, Workday
+from .company_boards import ADAPTERS, BoardChallenged, BoardGone, BoardRetryLater, Workday
 
 log = logging.getLogger(__name__)
 
@@ -31,53 +32,103 @@ MAX_BROWSER_SEARCHES = 3
 PAGE_WAIT_SECONDS = 20
 
 
-async def browse_workday(context, adapter: Workday, c: Company,
+# Runs inside the loaded Workday page: POSTs to the same public JSON endpoint
+# the page itself uses. Same-origin, so no CORS issue; the request rides on the
+# real browser context that already loaded the page.
+_FETCH_JS = """
+async ([url, body]) => {
+    try {
+        const r = await fetch(url, {
+            method: "POST",
+            headers: {"Content-Type": "application/json", "Accept": "application/json"},
+            body: JSON.stringify(body),
+        });
+        const text = await r.text();
+        return {status: r.status, body: text};
+    } catch (e) { return {status: -1, body: String(e)}; }
+}
+"""
+
+MAX_BROWSER_PAGES = 2  # 40 jobs per search; browser work is expensive
+SETTLE_TIMEOUT = 15_000  # ms to let the page (and any managed challenge) settle
+
+
+def _looks_challenged(status: int, body: str) -> bool:
+    if status in (429, 403, 503):
+        return True
+    low = body[:2000].lower()
+    return any(m in low for m in ("just a moment", "cf-chl-", "challenge-platform", "<!doctype html"))
+
+
+@asynccontextmanager
+async def workday_browser():
+    """A dedicated, plain headless Chromium (no persistent profile, no stealth).
+    A fresh browser is more reliable against Workday than reusing the app's
+    persistent profile, whose stale state tends to draw a challenge."""
+    from playwright.async_api import async_playwright
+    pw = await async_playwright().start()
+    browser = await pw.chromium.launch(headless=True, args=["--disable-dev-shm-usage"])
+    try:
+        yield browser
+    finally:
+        await browser.close()
+        await pw.stop()
+
+
+async def browse_workday(browser, adapter: Workday, c: Company,
                          searches: list[SearchQuery]) -> tuple[list[DiscoveredJob], str]:
-    """-> (jobs, status) with status "ok", "challenged" or "no_results"."""
+    """Fetch a Workday board through a REAL browser (unmodified headless
+    Chromium - no stealth/evasion). The browser legitimately loads the public
+    careers page in a FRESH context and reads its JSON feed. Success is judged
+    by the actual data fetch, not the goto/title (a managed Cloudflare check
+    resolves itself and the page still works). If the fetch is still challenged
+    after the page settles, we report "challenged" and stop - we never solve an
+    interactive challenge/CAPTCHA. -> (jobs, status: "ok"|"challenged"|"no_results")."""
+    context = await browser.new_context()
     page = await context.new_page()
-    captured: list[dict] = []
-    challenged = False
-
-    async def on_response(resp):
-        nonlocal challenged
-        if resp.headers.get("cf-mitigated") == "challenge":
-            challenged = True
-            return
-        if "/wday/cxs/" in resp.url and resp.url.split("?")[0].endswith("/jobs") and resp.ok:
-            try:
-                captured.append(await resp.json())
-            except Exception:
-                pass
-
-    page.on("response", on_response)
     jobs: dict[str, DiscoveredJob] = {}
     status = "no_results"
+    endpoint = f"{adapter._cxs(c)}/jobs"
+
+    async def do_fetch(s, pg):
+        body = {"appliedFacets": {}, "limit": adapter.PAGE,
+                "offset": pg * adapter.PAGE, "searchText": s.keywords}
+        return await page.evaluate(_FETCH_JS, [endpoint, body])
+
     try:
+        await page.goto(adapter.careers_url(c), wait_until="domcontentloaded", timeout=60_000)
+        # Let the page's JS load its job list and clear any invisible challenge.
+        try:
+            await page.wait_for_load_state("networkidle", timeout=SETTLE_TIMEOUT)
+        except Exception:
+            await asyncio.sleep(3)
+
         for i, s in enumerate(searches[:MAX_BROWSER_SEARCHES]):
-            if i:
-                await asyncio.sleep(random.uniform(4, 8))  # human pace between searches
-            before = len(captured)
-            await page.goto(f"{adapter.careers_url(c)}?q={quote(s.keywords)}",
-                            wait_until="domcontentloaded", timeout=60_000)
-            for _ in range(PAGE_WAIT_SECONDS * 2):
-                if len(captured) > before or challenged:
+            for pg in range(MAX_BROWSER_PAGES):
+                if i or pg:
+                    await asyncio.sleep(random.uniform(1.5, 3.5))  # human pace
+                out = await do_fetch(s, pg)
+                if _looks_challenged(out["status"], out["body"]):
+                    # A managed challenge may still be resolving: wait once, retry.
+                    if i == 0 and pg == 0:
+                        await asyncio.sleep(5)
+                        out = await do_fetch(s, pg)
+                    if _looks_challenged(out["status"], out["body"]):
+                        return list(jobs.values()), ("challenged" if status == "no_results" else status)
+                try:
+                    data = json.loads(out["body"])
+                except (ValueError, TypeError):
                     break
-                if "just a moment" in (await page.title()).lower():
-                    challenged = True
-                    break
-                await asyncio.sleep(0.5)
-            if challenged:
-                status = "challenged"
-                break
-            for data in captured[before:]:
-                for p in data.get("jobPostings") or []:
+                postings = data.get("jobPostings") or []
+                for p in postings:
                     job = adapter.posting_job(c, p)
                     if job:
                         jobs[job.source_id] = job
-            if len(captured) > before:
                 status = "ok"
+                if len(postings) < adapter.PAGE:
+                    break
     finally:
-        await page.close()
+        await context.close()
     return list(jobs.values()), status
 
 
@@ -98,9 +149,11 @@ class _CheckedJobs:
         return await self.adapter.enrich(job)
 
 
-async def check_company(service, company_id: int, browser_context=None, mode: str = "auto",
-                        client: PoliteClient | None = None) -> dict:
-    """mode: "auto" (API, browser fallback for Workday), "api", or "browser"."""
+async def check_company(service, company_id: int, mode: str = "auto",
+                        client: PoliteClient | None = None, browser=None) -> dict:
+    """mode: "auto" (API, browser fallback for Workday), "api", or "browser".
+    browser: an open Playwright Browser to reuse; if None, one is launched for
+    the Workday browser path (and tests inject a fake)."""
     with SessionLocal() as db:
         c = db.get(Company, company_id)
     if c is None:
@@ -132,16 +185,19 @@ async def check_company(service, company_id: int, browser_context=None, mode: st
                 registry.mark(c.id, CompanyStatus.DEAD)
                 return {**result, "status": "not_found", "note": str(exc)}
             except (BoardRetryLater, httpx.HTTPError) as exc:
-                if "429" in str(exc):
+                # A challenge or a 429 means this ATS won't let the API through:
+                # cool it down and fall back (browser for Workday).
+                if isinstance(exc, BoardChallenged) or "429" in str(exc):
                     registry.start_cooldown(c.ats)
                 result["api_error"] = f"{type(exc).__name__}: {exc}"
 
         if jobs is None and c.ats == "workday" and mode != "api":
-            if browser_context is None:
-                return {**result, "status": "unavailable",
-                        "note": "API is paused/blocked and the browser isn't running"}
-            jobs, browser_status = await browse_workday(browser_context, adapter, c, searches)
             method = "browser"
+            if browser is not None:
+                jobs, browser_status = await browse_workday(browser, adapter, c, searches)
+            else:
+                async with workday_browser() as b:
+                    jobs, browser_status = await browse_workday(b, adapter, c, searches)
             if browser_status == "challenged":
                 return {**result, "method": method, "status": "challenged",
                         "note": "Workday showed a bot challenge; try again later"}

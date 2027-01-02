@@ -21,7 +21,8 @@ from bs4 import BeautifulSoup
 
 from ..models import Company, CompanyStatus
 from . import companies as registry
-from .base import (DiscoveredJob, PoliteClient, SearchQuery, html_to_text, parse_epoch_ms,
+from .base import (ACCESS_DENIED, CHALLENGE, RATE_LIMITED, SERVER_ERROR, DiscoveredJob,
+                   PoliteClient, SearchQuery, classify_response, html_to_text, parse_epoch_ms,
                    parse_iso, too_old)
 
 log = logging.getLogger(__name__)
@@ -35,12 +36,31 @@ class BoardRetryLater(Exception):
     """Rate limited / server error - try again on a later run."""
 
 
+class BoardChallenged(BoardRetryLater):
+    """A Cloudflare bot challenge (not a rate limit). We don't try to defeat it:
+    the ATS is put on cooldown and we fall back to job-alert emails."""
+
+
 def _check(resp: httpx.Response):
+    kind = classify_response(resp)
+    if kind == CHALLENGE:
+        raise BoardChallenged("Cloudflare challenge (cf-mitigated)")
     if resp.status_code in (400, 404, 410, 422):
         raise BoardGone(f"HTTP {resp.status_code}")
-    if resp.status_code == 429 or resp.status_code >= 500:
+    if kind in (RATE_LIMITED, SERVER_ERROR) or resp.status_code >= 500:
         raise BoardRetryLater(f"HTTP {resp.status_code}")
+    if kind == ACCESS_DENIED:
+        raise BoardRetryLater(f"HTTP {resp.status_code} (access denied)")
     resp.raise_for_status()
+
+
+def _job_in_db(job: DiscoveredJob) -> bool:
+    """Already saved? Used to stop paging a board once we reach known jobs."""
+    from ..db import SessionLocal
+    from ..models import Job
+    from sqlalchemy import select
+    with SessionLocal() as db:
+        return db.scalar(select(Job.id).where(Job.external_id == job.external_id)) is not None
 
 
 def _company_name(c: Company) -> str:
@@ -67,7 +87,7 @@ class Greenhouse:
         _check(resp)
         return resp.json().get("name")
 
-    async def jobs(self, c: Company, searches: list[SearchQuery]) -> list[DiscoveredJob]:
+    async def jobs(self, c: Company, searches: list[SearchQuery], is_known=None) -> list[DiscoveredJob]:
         # Without content=true: ~10x smaller. Descriptions come from enrich()
         # for matching jobs only.
         resp = await self.client.get(f"{self._api(c.host)}/{c.board}/jobs")
@@ -98,7 +118,7 @@ class Lever:
         _check(await self.client.get(self._url(c), params={"mode": "json", "limit": 1}))
         return None
 
-    async def jobs(self, c: Company, searches: list[SearchQuery]) -> list[DiscoveredJob]:
+    async def jobs(self, c: Company, searches: list[SearchQuery], is_known=None) -> list[DiscoveredJob]:
         resp = await self.client.get(self._url(c), params={"mode": "json"})
         _check(resp)
         out = []
@@ -132,7 +152,7 @@ class Ashby:
         _check(await self.client.get(self._url(c)))
         return None
 
-    async def jobs(self, c: Company, searches: list[SearchQuery]) -> list[DiscoveredJob]:
+    async def jobs(self, c: Company, searches: list[SearchQuery], is_known=None) -> list[DiscoveredJob]:
         resp = await self.client.get(self._url(c), params={"includeCompensation": "true"})
         _check(resp)
         return [DiscoveredJob(
@@ -204,7 +224,7 @@ class Workday:
             return f"https://{host}/recruiting/{tenant}/{site}"
         return f"https://{host}/{site}"
 
-    async def jobs(self, c: Company, searches: list[SearchQuery]) -> list[DiscoveredJob]:
+    async def jobs(self, c: Company, searches: list[SearchQuery], is_known=None) -> list[DiscoveredJob]:
         jobs: dict[str, DiscoveredJob] = {}
         # Workday has server-side search, so use it instead of listing everything.
         for s in searches:
@@ -214,12 +234,22 @@ class Workday:
                 if total is None:  # only the first page reports the real total
                     total = data.get("total", 0)
                 postings = data.get("jobPostings") or []
+                new_on_page = 0
                 for p in postings:
                     job = self.posting_job(c, p)
                     if job:
                         jobs[job.source_id] = job
+                        if is_known is None or not is_known(job):
+                            new_on_page += 1
                 offset += self.PAGE
+                # Workday's empty-search listing is newest-first: once a whole
+                # page is already saved, the rest are older and known too, so
+                # stop paging this board. (Only safe for the no-keyword listing;
+                # keyword search is relevance-ordered.) This cuts request volume
+                # on steady-state runs, which keeps us under Cloudflare's radar.
                 if not postings or offset >= total:
+                    break
+                if is_known is not None and not s.keywords and new_on_page == 0:
                     break
         return list(jobs.values())
 
@@ -259,7 +289,7 @@ class SmartRecruiters:
         content = data.get("content") or [{}]
         return (content[0].get("company") or {}).get("name")
 
-    async def jobs(self, c: Company, searches: list[SearchQuery]) -> list[DiscoveredJob]:
+    async def jobs(self, c: Company, searches: list[SearchQuery], is_known=None) -> list[DiscoveredJob]:
         jobs: dict[str, DiscoveredJob] = {}
         for s in searches:
             resp = await self.client.get(self._url(c), params={"q": s.keywords, "limit": self.PAGE})
@@ -351,6 +381,10 @@ class CompanyBoardsSource:
         self.verify_per_run = int(options.get("verify_per_run", 100))
         self.careers_per_run = int(options.get("careers_pages_per_run", 30))
         self.max_enrich = int(options.get("max_enrich", 300))
+        # Browser fallback: when httpx hits a Cloudflare challenge on Workday,
+        # retry a few boards through a real headless browser (no stealth).
+        self.workday_browser_fallback = bool(options.get("workday_browser_fallback", True))
+        self.workday_browser_max = int(options.get("workday_browser_max", 6))
         self.adapters = {k: cls(client) for k, cls in ADAPTERS.items()}
         self.stats: dict[str, int] = {}
 
@@ -362,9 +396,9 @@ class CompanyBoardsSource:
         return registry.cooldown_until(ats) is not None
 
     def _rate_limited(self, ats: str, exc: Exception) -> bool:
-        """A 429 trips a cooldown for that whole ATS (e.g. all Workday sites
-        share one Cloudflare rate limit per client)."""
-        if isinstance(exc, BoardRetryLater) and "429" in str(exc):
+        """A 429 or a Cloudflare challenge trips a cooldown for that whole ATS
+        (e.g. all Workday sites share one Cloudflare edge per client)."""
+        if isinstance(exc, BoardChallenged) or (isinstance(exc, BoardRetryLater) and "429" in str(exc)):
             registry.start_cooldown(ats)
             return True
         return False
@@ -375,11 +409,13 @@ class CompanyBoardsSource:
             registry.revive_dead("workday", "fix:revive-rate-limited-workday-v1")
             CompanyBoardsSource._seed_loaded = True
         await self._resolve_careers_pages()
-        await self._verify_pending()
+        # ATSes that challenged httpx this run (while verifying or polling).
+        http_challenged = await self._verify_pending()
 
         out: list[DiscoveredJob] = []
         polled = 0
         used: dict[str, int] = {}
+        browser_queue: list[Company] = []       # Workday boards to retry via browser
         # Fetch extra rows so per-ATS budgets don't leave the run short.
         for c in registry.due(self.max_boards * 3):
             if polled >= self.max_boards:
@@ -389,9 +425,19 @@ class CompanyBoardsSource:
                 continue
             if used.get(c.ats, 0) >= self.per_ats_budget.get(c.ats, self.max_boards):
                 continue
+            # Once httpx is challenged for an ATS, stop hammering it: route the
+            # rest straight to the browser fallback instead of more 429s.
+            if c.ats in http_challenged:
+                self._queue_for_browser(c, browser_queue)
+                continue
             used[c.ats] = used.get(c.ats, 0) + 1
             try:
-                jobs = await adapter.jobs(c, self.searches)
+                jobs = await adapter.jobs(c, self.searches, is_known=_job_in_db)
+            except BoardChallenged as exc:
+                http_challenged.add(c.ats)
+                registry.record_poll(c.id, error=str(exc), retry_later=True)
+                self._queue_for_browser(c, browser_queue)
+                continue
             except BoardGone as exc:
                 registry.record_poll(c.id, error=str(exc))
                 continue
@@ -405,15 +451,72 @@ class CompanyBoardsSource:
             registry.record_poll(c.id, job_count=len(jobs), matched=len(matched))
             out.extend(matched)
             polled += 1
+
+        # No board to try in the browser (none due, or not eligible): back off.
+        for ats in http_challenged - {c.ats for c in browser_queue}:
+            registry.start_cooldown(ats)
+        if browser_queue:
+            out += await self._browser_fallback(browser_queue)
+            polled += len(browser_queue)
         self.stats["boards_polled"] = polled
         self.stats["paused"] = sorted(a for a in ADAPTERS if self._paused(a))
         log.info("company boards: polled %d boards, %d matching jobs", polled, len(out))
         return out
 
-    async def _verify_pending(self):
+    def _queue_for_browser(self, c: Company, queue: list[Company]):
+        # Only Workday is browser-eligible, and only up to the per-run cap.
+        if (self.workday_browser_fallback and c.ats == "workday"
+                and len(queue) < self.workday_browser_max):
+            queue.append(c)
+
+    async def _browser_fallback(self, boards: list[Company]) -> list[DiscoveredJob]:
+        """Retry challenged Workday boards through a real headless browser. If
+        the browser is challenged too, put the ATS on cooldown (fall back to
+        job-alert emails). This uses an UNMODIFIED browser - no stealth."""
+        from .check import browse_workday, workday_browser  # here to avoid a cycle
+
+        out: list[DiscoveredJob] = []
+        any_ok = False
+        try:
+            async with workday_browser() as browser:
+                for c in boards:
+                    adapter = self.adapters[c.ats]
+                    try:
+                        jobs, status = await browse_workday(browser, adapter, c, self.searches)
+                    except Exception as exc:
+                        log.warning("browser fallback error on %s: %s", c.board, exc)
+                        registry.record_poll(c.id, error=f"browser: {exc}", retry_later=True)
+                        continue
+                    if status == "challenged":
+                        registry.record_poll(c.id, error="browser: challenged", retry_later=True)
+                        continue
+                    any_ok = True
+                    for j in jobs:
+                        j.extra["via"] = "browser"  # skip httpx enrich for these
+                    matched = [j for j in jobs if self._matches(j)]
+                    registry.record_poll(c.id, job_count=len(jobs), matched=len(matched))
+                    out.extend(matched)
+        except Exception as exc:  # no browser available (e.g. not installed)
+            log.warning("browser fallback unavailable: %s", exc)
+            registry.start_cooldown("workday")
+            return out
+
+        self.stats["workday_browser_boards"] = len(boards)
+        self.stats["workday_browser_ok"] = int(any_ok)
+        if any_ok:
+            registry.clear_cooldown("workday")  # browser works: don't escalate
+        else:
+            # The browser was challenged on every board too: back off the ATS.
+            registry.start_cooldown("workday")
+        return out
+
+    async def _verify_pending(self) -> set[str]:
+        """Returns the ATSes that served a challenge. They aren't paused here, so
+        fetch() can still try their due boards in the browser first."""
         verified = 0
+        challenged: set[str] = set()
         for c in registry.pending(limit=self.verify_per_run):
-            if self._paused(c.ats):
+            if c.ats in challenged or self._paused(c.ats):
                 continue
             try:
                 name = await self.adapters[c.ats].verify(c)
@@ -421,10 +524,14 @@ class CompanyBoardsSource:
                 verified += 1
             except BoardGone:
                 registry.mark(c.id, CompanyStatus.DEAD)
+            except BoardChallenged as exc:
+                challenged.add(c.ats)
+                log.debug("verify %s/%s challenged: %s", c.ats, c.board, exc)
             except (BoardRetryLater, httpx.HTTPError) as exc:
                 self._rate_limited(c.ats, exc)
                 log.debug("verify %s/%s later: %s", c.ats, c.board, exc)
         self.stats["boards_verified"] = verified
+        return challenged
 
     async def _resolve_careers_pages(self):
         found = 0
@@ -439,4 +546,10 @@ class CompanyBoardsSource:
         self.stats["careers_pages_new_boards"] = found
 
     async def enrich(self, job: DiscoveredJob) -> DiscoveredJob:
+        # Don't spend httpx enrich calls on Workday when it's challenging us
+        # (they'd all be challenged too). The listing is enough; the full
+        # description can be fetched later when access works.
+        if job.extra.get("ats") == "workday" and (job.extra.get("via") == "browser"
+                                                   or registry.cooldown_until("workday")):
+            return job
         return await self.adapters[job.extra["ats"]].enrich(job)
